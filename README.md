@@ -16,6 +16,7 @@ Written by Christian Blank ([Cyneric](https://github.com/Cyneric)), based on the
 | Whisparr v3 | 6970 | Stable Whisparr-Eros v3 release | `ghcr.io/hotio/whisparr:v3` |
 | Seerr | 5055 | Stable source build | `ghcr.io/seerr-team/seerr:latest` |
 | qBittorrent | 8080, peer 6881 TCP/UDP | Static build from [qbittorrent-nox-static](https://github.com/userdocs/qbittorrent-nox-static) | `lscr.io/linuxserver/qbittorrent:latest` |
+| SABnzbd | 8085 | Stable source release in an isolated Python environment | `lscr.io/linuxserver/sabnzbd:latest` |
 
 Whisparr v2 and v3 have independent services and data. Selecting v3 never upgrades or converts v2's database. Readarr has retired and is no longer offered for new installations; existing Readarr files and services are not touched.
 
@@ -24,7 +25,8 @@ Whisparr v2 and v3 have independent services and data. Selecting v3 never upgrad
 - Debian 12/13 or Ubuntu 22.04/24.04, with systemd running.
 - Root/sudo access, an interactive terminal, and an internet connection.
 - Docker mode: amd64 or arm64. Docker Engine and the Compose plugin can be installed by the wizard.
-- Native Arr applications and qBittorrent: amd64, arm64, or armhf where the upstream release provides an artifact. Native Seerr: amd64 or arm64.
+- Native Arr applications and qBittorrent: amd64, arm64, or armhf where the upstream release provides an artifact. Native Seerr and SABnzbd: amd64 or arm64.
+- Native SABnzbd on Debian: the `non-free` component for `unrar` (Ubuntu ships it in multiverse, which is enabled by default).
 - Native Seerr builds need at least 2 GiB available memory plus swap and 4 GiB free build space. Large hosts may still need more memory for current source builds. Docker avoids the local build.
 - Space for downloaded/staged application files and full offline application-data backups.
 
@@ -47,7 +49,7 @@ The existing piped invocation is also supported when a controlling terminal is a
 curl -fsSL https://raw.githubusercontent.com/Cyneric/servarr-install-script/main/servarr-install-script.sh | sudo bash
 ```
 
-The wizard asks for a deployment mode, applications, service identities, and host ports. Docker mode also asks for timezone and the common media/download directory. qBittorrent also asks for its peer port and, in native mode, its download directory. Select applications by number or name, separated by spaces or commas; `all` selects every application. Nothing is installed until the summary is confirmed with `yes`.
+The wizard asks for a deployment mode, applications, service identities, and host ports. Docker mode also asks for timezone and the common media/download directory. qBittorrent also asks for its peer port. In native mode, qBittorrent and SABnzbd ask for their download directory. Select applications by number or name, separated by spaces or commas; `all` selects every application. Nothing is installed until the summary is confirmed with `yes`.
 
 After installation, open the printed host URLs and finish each application's setup, including authentication and connections to other services, through its web interface.
 
@@ -62,8 +64,9 @@ Existing applications retain the conventional paths:
 | Whisparr v3 | `/opt/Whisparr-v3` | `/var/lib/whisparr-v3` | `whisparr-v3.service` |
 | Seerr | `/opt/Seerr` | `/var/lib/seerr` | `seerr.service` |
 | qBittorrent | `/opt/qBittorrent` | `/var/lib/qbittorrent` | `qbittorrent.service` |
+| SABnzbd | `/opt/SABnzbd` | `/var/lib/sabnzbd` | `sabnzbd.service` |
 
-Arr and qBittorrent identities default to the application user and `media` group. Seerr defaults to `seerr:seerr`. Existing service identities and configuration are preserved on reinstall.
+Arr and download client identities default to the application user and `media` group. Seerr defaults to `seerr:seerr`. Existing service identities and configuration are preserved on reinstall.
 
 Seerr uses an isolated Node.js/pnpm runtime under `/opt/servarr-runtime/seerr` and environment configuration at `/etc/seerr/seerr.conf`. The installer builds a stable source commit using a separate unprivileged build account; it does not replace system Node or install pnpm globally. If a later Seerr release changes its tool requirements, the installer stops before replacing the running installation until the reviewed tool pins are updated.
 
@@ -79,6 +82,12 @@ The installer downloads the static `qbittorrent-nox` build for your architecture
 On a fresh installation the installer writes a starting configuration with the web interface port, the peer port, the download directory, and the accepted legal notice. After that, qBittorrent owns its settings; reinstalls read the ports back from them. The service runs with `UMask=0002`, so completed downloads stay writable for the `media` group and the media managers can hardlink them. Keep the download directory and the media library on the same filesystem for that.
 
 The web interface user is `admin`. Until you set a password in the web interface, each start logs a new temporary password; the installer prints the command to find it. Categories and the download client entries in Radarr, Sonarr and the other managers are not configured for you.
+
+### SABnzbd
+
+The installer downloads the stable source release, checks it against the SHA-256 digest GitHub publishes for it, and builds a Python virtual environment under `/opt/servarr-runtime/sabnzbd` with the unprivileged build account. System Python packages are not changed. `par2`, `7zip` and `unrar` come from the distribution. Debian ships `unrar` only in `non-free`; without it, SABnzbd cannot unpack downloads, so the installer stops and explains how to enable it instead of editing your apt sources.
+
+A fresh installation gets a starting configuration with the port and `incomplete`/`complete` folders below the download directory. Open the web interface once to run SABnzbd's setup wizard and add your Usenet server; the media managers connect with its API key. After a distribution upgrade that replaces Python, rerun the installer for SABnzbd to rebuild its environment.
 
 The native completion check requires sustained service activity and successful HTTP responses. Arr checks respect existing bind addresses and URL bases; Seerr uses its public settings endpoint.
 
@@ -103,7 +112,7 @@ Choose one common parent directory for media and downloads, for example:
 
 The selected root is mounted at the **same path** inside all media managers. A single mount preserves the possibility of hardlinks and atomic moves when downloads and media share a filesystem. External download clients must report consistent paths. Existing media ownership is never changed recursively; give the selected accounts/groups the required access first.
 
-qBittorrent saves to `<root>/downloads/torrents` by default. Its peer port is published unchanged for TCP and UDP, and its web interface listens on container port 8080 whatever host port you choose.
+qBittorrent saves to `<root>/downloads/torrents` and SABnzbd to `<root>/downloads/usenet` by default. qBittorrent's peer port is published unchanged for TCP and UDP. Both web interfaces listen on container port 8080 whatever host port you choose, and SABnzbd's starting configuration accepts the `sabnzbd` service name, so the media managers can use `http://sabnzbd:8080`.
 
 Prowlarr and Seerr do not receive media mounts. Seerr uses its image's explicit user/group setting; LinuxServer and Hotio images use their supported PUID/PGID configuration.
 
@@ -119,6 +128,7 @@ http://lidarr:8686
 http://whisparr:6969
 http://whisparr-v3:6969
 http://qbittorrent:8080
+http://sabnzbd:8080
 ```
 
 Whisparr v3's host port is 6970, but its container still listens on 6969. Host-port customization does not change container ports. Use host URLs from your browser; `localhost` inside a container refers to that container.

@@ -4,18 +4,20 @@
 # Deliberately self-contained: download this file, then run sudo bash ./servarr-install-script.sh.
 set -Eeuo pipefail
 
-readonly SCRIPT_VERSION=4.1.0
+readonly SCRIPT_VERSION=4.2.0
 readonly SCRIPT_DATE=2026-12-13
 readonly SCRIPT_URL=https://github.com/Cyneric/servarr-install-script
 readonly NODE_VERSION=22.23.5 PNPM_VERSION=10.24.0
 # Append new applications so existing menu numbers stay stable.
-APP_IDS=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr qbittorrent)
-declare -gA LABEL=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]='Whisparr v2' [whisparr-v3]='Whisparr v3' [seerr]=Seerr [qbittorrent]=qBittorrent)
-declare -gA BINARY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr [seerr]=Seerr [qbittorrent]=qbittorrent-nox)
-declare -gA DIRECTORY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr-v3 [seerr]=Seerr [qbittorrent]=qBittorrent)
-declare -gA DEFAULT_PORT=([lidarr]=8686 [prowlarr]=9696 [radarr]=7878 [sonarr]=8989 [whisparr]=6969 [whisparr-v3]=6970 [seerr]=5055 [qbittorrent]=8080)
-declare -gA IMAGE=([lidarr]=lscr.io/linuxserver/lidarr:latest [prowlarr]=lscr.io/linuxserver/prowlarr:latest [radarr]=lscr.io/linuxserver/radarr:latest [sonarr]=lscr.io/linuxserver/sonarr:latest [whisparr]=ghcr.io/hotio/whisparr:v2 [whisparr-v3]=ghcr.io/hotio/whisparr:v3 [seerr]=ghcr.io/seerr-team/seerr:latest [qbittorrent]=lscr.io/linuxserver/qbittorrent:latest)
-# Download clients also listen on a peer port (TCP and UDP), published unchanged in Docker.
+APP_IDS=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr qbittorrent sabnzbd)
+declare -gA LABEL=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]='Whisparr v2' [whisparr-v3]='Whisparr v3' [seerr]=Seerr [qbittorrent]=qBittorrent [sabnzbd]=SABnzbd)
+declare -gA BINARY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr [seerr]=Seerr [qbittorrent]=qbittorrent-nox [sabnzbd]=SABnzbd.py)
+declare -gA DIRECTORY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr-v3 [seerr]=Seerr [qbittorrent]=qBittorrent [sabnzbd]=SABnzbd)
+declare -gA DEFAULT_PORT=([lidarr]=8686 [prowlarr]=9696 [radarr]=7878 [sonarr]=8989 [whisparr]=6969 [whisparr-v3]=6970 [seerr]=5055 [qbittorrent]=8080 [sabnzbd]=8085)
+declare -gA IMAGE=([lidarr]=lscr.io/linuxserver/lidarr:latest [prowlarr]=lscr.io/linuxserver/prowlarr:latest [radarr]=lscr.io/linuxserver/radarr:latest [sonarr]=lscr.io/linuxserver/sonarr:latest [whisparr]=ghcr.io/hotio/whisparr:v2 [whisparr-v3]=ghcr.io/hotio/whisparr:v3 [seerr]=ghcr.io/seerr-team/seerr:latest [qbittorrent]=lscr.io/linuxserver/qbittorrent:latest [sabnzbd]=lscr.io/linuxserver/sabnzbd:latest)
+# Download clients get a directory below <root>/downloads; torrent clients also listen on a
+# peer port (TCP and UDP), published unchanged in Docker.
+declare -gA DEFAULT_SAVE_DIR=([qbittorrent]=torrents [sabnzbd]=usenet)
 declare -gA DEFAULT_PEER_PORT=([qbittorrent]=6881)
 declare -gA ACCOUNT=() GROUP=() PORT=() PEER_PORT=() SAVE_PATH=() EXISTING=()
 SELECTED=()
@@ -24,7 +26,8 @@ STATE_DIR=/var/lib/servarr-installer
 STACK_DIR=/opt/servarr-stack
 DOCKER_DATA=/var/lib/servarr/docker
 BACKUP_ROOT=/var/backups/servarr
-RUNTIME_DIR=/opt/servarr-runtime/seerr
+RUNTIME_ROOT=/opt/servarr-runtime
+RUNTIME_DIR=$RUNTIME_ROOT/seerr
 UNIT_DIR=/etc/systemd/system
 STAGING_ROOT=/opt
 NEED_DOCKER=0 NEED_COMPOSE=0 DOCKER_AVAILABLE=0
@@ -38,8 +41,12 @@ valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535)); }
 # Deliberately constrain paths used by systemd, Compose and recovery commands.
 valid_path() { [[ $1 =~ ^/[a-zA-Z0-9_./-]+$ && $1 != / && $1 != *'/../'* && $1 != */.. && $1 != *'/./'* ]]; }
 media_app() { [[ $1 != prowlarr && $1 != seerr ]]; }
-servarr_app() { [[ $1 != seerr && $1 != qbittorrent ]]; }
+servarr_app() { [[ $1 != seerr && $1 != qbittorrent && $1 != sabnzbd ]]; }
+download_app() { [[ -v DEFAULT_SAVE_DIR[$1] ]]; }
 peer_app() { [[ -v DEFAULT_PEER_PORT[$1] ]]; }
+# Apps with an isolated interpreter under $RUNTIME_ROOT, staged and rolled back with the app.
+runtime_app() { [[ $1 == seerr || $1 == sabnzbd ]]; }
+runtime_dir() { printf '%s/%s' "$RUNTIME_ROOT" "$1"; }
 data_dir() { if [[ $MODE == docker ]]; then printf '%s/%s' "$DOCKER_DATA" "$1"; else printf '/var/lib/%s' "$1"; fi; }
 bin_dir() { printf '/opt/%s' "${DIRECTORY[$1]}"; }
 state_file() { printf '%s/apps/%s.json' "$STATE_DIR" "$1"; }
@@ -89,8 +96,8 @@ check_platform() {
 
 check_architecture() {
     local app=$1
-    if [[ $ARCH == armhf && ( $MODE == docker || $app == seerr ) ]]; then
-        die "$MODE ${LABEL[$app]} supports amd64/arm64 only. Native Arr installations support armhf."
+    if [[ $ARCH == armhf && ( $MODE == docker || $app == seerr || $app == sabnzbd ) ]]; then
+        die "$MODE ${LABEL[$app]} supports amd64/arm64 only. Native Arr and qBittorrent installations support armhf."
     fi
 }
 
@@ -165,6 +172,60 @@ print(webui, peer, address, 'https' if https else 'http')
 PY
 }
 
+sab_config() { printf '%s/sabnzbd.ini' "$(data_dir sabnzbd)"; }
+
+# Prints "port address url-base scheme"; "-" marks an empty URL base.
+sab_read() {
+    python3 - "$1" <<'PY'
+import configparser, sys
+c = configparser.RawConfigParser(strict=False, interpolation=None)
+c.optionxform = str
+# configobj writes keys such as __encoding__ before the first section.
+with open(sys.argv[1], encoding='utf-8') as f:
+    c.read_string('[__top__]\n' + f.read())
+def get(key, default=''):
+    return c.get('misc', key, fallback=default).strip().strip('"') or default
+# With a separate https_port, plain HTTP stays on port; without one, port itself serves HTTPS.
+https = get('enable_https', '0') == '1' and not get('https_port')
+print(get('port', '8080'), get('host', '127.0.0.1'), get('url_base').rstrip('/') or '-', 'https' if https else 'http')
+PY
+}
+
+# SABnzbd refuses to start downloads without the proprietary unrar, which Debian keeps in
+# non-free. Stop with instructions instead of editing the system's apt sources.
+require_unrar() {
+    local candidate
+    [[ $(dpkg-query -W -f='${Status}' unrar 2>/dev/null || true) != 'install ok installed' ]] || return 0
+    apt-get update
+    candidate=$(apt-cache policy unrar | awk '/Candidate:/ {print $2}')
+    if [[ -z $candidate || $candidate == '(none)' ]]; then
+        die 'SABnzbd needs the unrar package, which Debian ships in the non-free component. Add non-free to the Components line in /etc/apt/sources.list.d/debian.sources, run apt-get update, then rerun the installer.'
+    fi
+    ensure_packages unrar
+}
+
+# Seeds a missing download-client configuration; later web UI changes are preserved.
+# Docker containers listen on their image's fixed port; Compose maps the host port.
+seed_download_client() {
+    local app=$1 save=${SAVE_PATH[$1]:-} webui=${PORT[$1]} file
+    [[ -n $save ]] || die "Missing ${LABEL[$app]} download directory."
+    [[ $MODE != docker ]] || webui=8080
+    prepare_save_path "$app" "$save"
+    if [[ $app == qbittorrent ]]; then
+        seed_qbittorrent_config "$(qbt_config)" "$save"
+        return
+    fi
+    file=$(sab_config)
+    {
+        printf '%s\n' '[misc]' 'host = 0.0.0.0' "port = $webui" "download_dir = $save/incomplete" "complete_dir = $save/complete"
+        # SABnzbd rejects unknown Host headers; the media managers connect by service name.
+        [[ $MODE != docker ]] || printf '%s\n' 'host_whitelist = sabnzbd,'
+    } > "$file"
+    chown "${ACCOUNT[$app]}:${GROUP[$app]}" "$file"; chmod 640 "$file"
+}
+
+download_config() { if [[ $1 == qbittorrent ]]; then qbt_config; else sab_config; fi; }
+
 # Creates missing directories top-down for the client's account and media group. Existing
 # directories are never re-owned; the client only has to be able to write to the final one.
 prepare_save_path() {
@@ -213,6 +274,11 @@ inspect_native() {
             [[ $command == *"path=$bindir/${BINARY[$app]} ;"* ]] || die "Custom qBittorrent binary in $unit; refusing replacement."
             [[ $command =~ --profile=([^\ ;]+) ]] || die "Missing profile directory in $unit"
             [[ ${BASH_REMATCH[1]%/} == "$datadir" ]] || die "Custom qBittorrent profile directory in $unit"
+        elif [[ $app == sabnzbd ]]; then
+            [[ -f $(state_file "$app") ]] || die 'Only installer-managed native SABnzbd reinstalls are supported.'
+            [[ $command == *"$(runtime_dir "$app")/bin/python "* && $command == *" $bindir/${BINARY[$app]} "* ]] || die "Custom SABnzbd command in $unit; refusing replacement."
+            [[ $command =~ --config-file\ ([^\ ;]+) ]] || die "Missing SABnzbd configuration path in $unit"
+            [[ ${BASH_REMATCH[1]} == "$datadir/sabnzbd.ini" ]] || die "Custom SABnzbd configuration path in $unit"
         else
             [[ $command == *"path=$bindir/${BINARY[$app]} ;"* && $command == *"-data=$datadir"* ]] || die "Custom binary/data paths in $unit; manual migration required."
             # Check the complete -data token, not a prefix such as /var/lib/radarr-other.
@@ -234,6 +300,11 @@ inspect_native() {
             read -r webui peer _ < <(qbt_read "$config")
             PORT[$app]=$webui PEER_PORT[$app]=$peer
             valid_port "${PEER_PORT[$app]}" || die 'Cannot determine the existing qBittorrent peer port.'
+        elif [[ $app == sabnzbd ]]; then
+            config=$(sab_config)
+            [[ -f $config && ! -L $config ]] || die "Missing or symlinked SABnzbd configuration: $config"
+            read -r webui _ < <(sab_read "$config")
+            PORT[$app]=$webui
         elif [[ -f $datadir/config.xml ]]; then
             if [[ $app == whisparr ]] && grep -Eqi '<Branch>eros[^<]*</Branch>|<GithubOwnerRepo>whisparr/whisparr-eros</GithubOwnerRepo>' "$datadir/config.xml"; then
                 die 'Whisparr v3 detected in the legacy v2 directory. Move it explicitly; refusing a v2 downgrade.'
@@ -361,11 +432,11 @@ configure() {
                 valid_port "$port" || die 'Port must be an integer from 1 to 65535.'
                 [[ $port != "${PORT[$id]}" ]] || die 'The peer port must differ from the web interface port.'
                 PEER_PORT[$id]=$port
-                if [[ $MODE == native ]]; then
-                    prompt path "${LABEL[$id]} download directory" /data/downloads/torrents
-                    dedicated_path "$path" || die 'Select a dedicated download directory without spaces or traversal.'
-                    SAVE_PATH[$id]=$path
-                fi
+            fi
+            if download_app "$id" && [[ $MODE == native ]]; then
+                prompt path "${LABEL[$id]} download directory" "/data/downloads/${DEFAULT_SAVE_DIR[$id]}"
+                dedicated_path "$path" || die 'Select a dedicated download directory without spaces or traversal.'
+                SAVE_PATH[$id]=$path
             fi
         fi
     done
@@ -386,17 +457,15 @@ configure() {
         [[ $TIMEZONE =~ ^[a-zA-Z0-9_+/-]+$ && $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || die 'Unknown timezone.'
         # Downloads must live under the shared root so imports can hardlink.
         for id in "${SELECTED[@]}"; do
-            if peer_app "$id" && [[ ${EXISTING[$id]} == 0 ]]; then SAVE_PATH[$id]=$MEDIA_ROOT/downloads/torrents; fi
+            if download_app "$id" && [[ ${EXISTING[$id]} == 0 ]]; then SAVE_PATH[$id]=$MEDIA_ROOT/downloads/${DEFAULT_SAVE_DIR[$id]}; fi
         done
     fi
     log ''
     log "Installation summary ($SCRIPT_VERSION): $MODE on $OS_ID $OS_VERSION / $ARCH"
     for id in "${SELECTED[@]}"; do
         log "  ${LABEL[$id]}: ${ACCOUNT[$id]}:${GROUP[$id]}, host port ${PORT[$id]}, data $(data_dir "$id")"
-        if peer_app "$id"; then
-            log "    Peer port ${PEER_PORT[$id]} (TCP and UDP)"
-            [[ -z ${SAVE_PATH[$id]:-} ]] || log "    Downloads: ${SAVE_PATH[$id]}"
-        fi
+        ! peer_app "$id" || log "    Peer port ${PEER_PORT[$id]} (TCP and UDP)"
+        [[ -z ${SAVE_PATH[$id]:-} ]] || log "    Downloads: ${SAVE_PATH[$id]}"
         [[ $MODE != docker ]] || log "    Image channel: ${IMAGE[$id]}"
     done
     if [[ $MODE == docker ]]; then
@@ -406,6 +475,7 @@ configure() {
         ((NEED_COMPOSE == 0)) || log '  Install Docker Compose plugin for the existing Docker CE engine.'
     else
         log '  Install missing download/runtime packages; Seerr additionally needs isolated Node/pnpm and compiler tools.'
+        [[ " ${SELECTED[*]} " != *' sabnzbd '* ]] || log '  SABnzbd gets an isolated Python environment plus par2, 7zip and unrar (non-free on Debian).'
     fi
     log "  Reinstalls back up application data/configuration under $BACKUP_ROOT. Media ownership is not changed."
     prompt answer "Type yes to install/update these applications"
@@ -531,6 +601,38 @@ prepare_qbittorrent() {
     [[ sha256:$PAYLOAD_SHA == "$digest" ]] || die 'The qBittorrent download does not match its published SHA-256 digest.'
     chmod 755 "$stage/application/${BINARY[qbittorrent]}"
     chown -R "${ACCOUNT[qbittorrent]}:${GROUP[qbittorrent]}" "$stage/application"
+}
+
+# The source release runs from an isolated virtual environment; system Python packages are
+# never touched. Wheels are preferred; pure-Python sdists are built by the unprivileged account.
+prepare_sabnzbd() {
+    local stage=$1 asset digest root
+    ensure_packages python3 python3-venv par2 7zip
+    require_unrar
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die 'SABnzbd requires Python 3.10 or newer.'
+    ensure_account servarr-build servarr-build
+    [[ $(id -G servarr-build) == "$(getent group servarr-build | cut -d: -f3)" ]] || die 'The build account must belong only to its dedicated group.'
+    resolve_github_release sabnzbd/sabnzbd '' "$stage/release.json"
+    VERSION=$(jq -er .tag_name "$stage/release.json")
+    [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Unsupported SABnzbd release tag.'
+    asset=$(jq -ec --arg name "SABnzbd-$VERSION-src.tar.gz" '[.assets[] | select(.name == $name)] | if length == 1 then .[0] else error("Missing SABnzbd source asset") end' "$stage/release.json")
+    SOURCE=$(jq -er .browser_download_url <<< "$asset")
+    digest=$(jq -r '.digest // empty' <<< "$asset")
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || die 'The SABnzbd source asset has no published SHA-256 digest.'
+    fetch "$SOURCE" "$stage/source.tar.gz"
+    PAYLOAD_SHA=$(sha256sum "$stage/source.tar.gz" | cut -d' ' -f1)
+    [[ sha256:$PAYLOAD_SHA == "$digest" ]] || die 'The SABnzbd download does not match its published SHA-256 digest.'
+    mkdir "$stage/extracted" "$stage/home"
+    root=$(extract_archive "$stage/source.tar.gz" "$stage/extracted" "SABnzbd-$VERSION")
+    mv "$stage/extracted/$root" "$stage/application"
+    [[ -f $stage/application/${BINARY[sabnzbd]} && -f $stage/application/requirements.txt ]] || die 'SABnzbd source archive is incomplete.'
+    chown -R servarr-build:servarr-build "$stage"
+    runuser -u servarr-build -- env -i HOME="$stage/home" PATH=/usr/bin:/bin python3 -m venv "$stage/runtime"
+    runuser -u servarr-build -- env -i HOME="$stage/home" PATH="$stage/runtime/bin:/usr/bin:/bin" PIP_DISABLE_PIP_VERSION_CHECK=1 \
+        "$stage/runtime/bin/python" -m pip install --no-cache-dir --prefer-binary -r "$stage/application/requirements.txt"
+    chown -R root:root "$stage/application" "$stage/runtime"
+    chown root:root "$stage"
+    chmod 755 "$stage/application" "$stage/runtime"
 }
 
 prepare_seerr() {
@@ -667,6 +769,23 @@ TimeoutStopSec=60
 [Install]
 WantedBy=multi-user.target
 EOF
+    elif [[ $app == sabnzbd ]]; then
+        cat > "$file" <<EOF
+[Unit]
+Description=SABnzbd
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=${ACCOUNT[$app]}
+Group=${GROUP[$app]}
+UMask=0002
+ExecStart=$(runtime_dir "$app")/bin/python -OO $bindir/${BINARY[$app]} --browser 0 --config-file /var/lib/$app/sabnzbd.ini
+Restart=on-failure
+TimeoutStopSec=60
+[Install]
+WantedBy=multi-user.target
+EOF
     else
         cat > "$file" <<EOF
 [Unit]
@@ -695,12 +814,8 @@ initialize_native_config() {
             printf 'PORT=%s\nCONFIG_DIRECTORY=/var/lib/seerr\n' "${PORT[$app]}" > /etc/seerr/seerr.conf
             chown "root:${GROUP[$app]}" /etc/seerr/seerr.conf; chmod 640 /etc/seerr/seerr.conf
         fi
-    elif [[ $app == qbittorrent ]]; then
-        if [[ ! -e $(qbt_config) ]]; then
-            [[ -n ${SAVE_PATH[$app]:-} ]] || die 'Missing qBittorrent download directory.'
-            prepare_save_path "$app" "${SAVE_PATH[$app]}"
-            seed_qbittorrent_config "$(qbt_config)" "${SAVE_PATH[$app]}"
-        fi
+    elif download_app "$app"; then
+        [[ -e $(download_config "$app") ]] || seed_download_client "$app"
     elif [[ ! -e $data/config.xml ]]; then
         printf '<Config><Port>%s</Port></Config>\n' "${PORT[$app]}" > "$data/config.xml"
         chown "${ACCOUNT[$app]}:${GROUP[$app]}" "$data/config.xml"; chmod 640 "$data/config.xml"
@@ -738,6 +853,16 @@ native_probe_url() {
         printf '%s://%s:%s/' "$scheme" "$address" "${PORT[$app]}"
         return
     fi
+    if [[ $app == sabnzbd ]]; then
+        local address base scheme
+        # The version endpoint needs no API key, even before the setup wizard has run.
+        read -r _ address base scheme < <(sab_read "$(sab_config)")
+        [[ $base != - ]] || base=''
+        case $address in ''|0.0.0.0) address=127.0.0.1;; '::') address='::1';; esac
+        [[ $address != *:* ]] || address="[$address]"
+        printf '%s://%s:%s%s/api?mode=version' "$scheme" "$address" "${PORT[$app]}" "$base"
+        return
+    fi
     python3 - "$(data_dir "$app")/config.xml" "${PORT[$app]:-${DEFAULT_PORT[$app]}}" <<'PY'
 import pathlib, sys, xml.etree.ElementTree as ET
 config = pathlib.Path(sys.argv[1])
@@ -753,9 +878,10 @@ PY
 
 install_native() (
     # A subshell isolates each transaction's EXIT trap. Call directly, never as an if-condition.
-    local app=$1 stage='' backup='' data bindir unit was_active=0 was_enabled='' stopped=0 promoted=0 launched=0 complete=0 runtime_promoted=0 fresh_data=0 fresh_env=0
+    local app=$1 stage='' backup='' data bindir unit runtime='' was_active=0 was_enabled='' stopped=0 promoted=0 launched=0 complete=0 runtime_promoted=0 fresh_data=0 fresh_env=0
     local VERSION='' SOURCE='' PAYLOAD_SHA=''
     bindir=$(bin_dir "$app"); data=$(data_dir "$app"); unit="$UNIT_DIR/$app.service"
+    ! runtime_app "$app" || runtime=$(runtime_dir "$app")
     # shellcheck disable=SC2329
     native_cleanup() {
         local result=$?
@@ -771,8 +897,8 @@ install_native() (
                     [[ ! -d $backup/binaries ]] || cp -a "$backup/binaries" "$bindir"
                     if [[ -f $backup/unit.service ]]; then cp -a "$backup/unit.service" "$unit"; else systemctl disable "$app.service"; rm -f "$unit"; fi
                     if ((runtime_promoted)); then
-                        [[ ! -d $RUNTIME_DIR ]] || mv "$RUNTIME_DIR" "$stage/failed-runtime"
-                        [[ ! -d $backup/runtime ]] || cp -a "$backup/runtime" "$RUNTIME_DIR"
+                        [[ ! -d $runtime ]] || mv "$runtime" "$stage/failed-runtime"
+                        [[ ! -d $backup/runtime ]] || cp -a "$backup/runtime" "$runtime"
                     fi
                     systemctl daemon-reload
                 fi
@@ -789,8 +915,8 @@ install_native() (
     trap native_cleanup EXIT
     trap 'exit 130' INT; trap 'exit 143' TERM
     ensure_packages curl ca-certificates jq python3 tar gzip
-    # The static qBittorrent build needs none of the .NET/Node runtime libraries.
-    [[ $app == qbittorrent ]] || ensure_packages sqlite3 libsqlite3-0 libicu-dev
+    # Download clients need none of the .NET/Node runtime libraries.
+    if servarr_app "$app" || [[ $app == seerr ]]; then ensure_packages sqlite3 libsqlite3-0 libicu-dev; fi
     [[ $app != lidarr ]] || ensure_packages libchromaprint-tools mediainfo
     ensure_account "${ACCOUNT[$app]}" "${GROUP[$app]}"
     install -d -m 755 "$STAGING_ROOT"
@@ -798,6 +924,7 @@ install_native() (
     case $app in
         seerr) prepare_seerr "$stage";;
         qbittorrent) prepare_qbittorrent "$stage";;
+        sabnzbd) prepare_sabnzbd "$stage";;
         *) prepare_binary "$app" "$stage";;
     esac
     if [[ ${EXISTING[$app]} == 1 ]]; then
@@ -817,14 +944,14 @@ install_native() (
         cp -a --reflink=auto "$bindir" "$backup/binaries"
     fi
     [[ ! -f $unit ]] || cp -a "$unit" "$backup/unit.service"
-    if [[ $app == seerr ]]; then
-        assert_real_path "$RUNTIME_DIR"
-        if [[ -d $RUNTIME_DIR ]]; then
-            check_space "$backup" "$(du -sb "$RUNTIME_DIR" | cut -f1)"
-            cp -a --reflink=auto "$RUNTIME_DIR" "$backup/runtime"
+    if [[ -n $runtime ]]; then
+        assert_real_path "$runtime"
+        if [[ -d $runtime ]]; then
+            check_space "$backup" "$(du -sb "$runtime" | cut -f1)"
+            cp -a --reflink=auto "$runtime" "$backup/runtime"
         fi
-        [[ ! -d /etc/seerr ]] || cp -a /etc/seerr "$backup/environment"
     fi
+    if [[ $app == seerr && -d /etc/seerr ]]; then cp -a /etc/seerr "$backup/environment"; fi
     if [[ ! -d $data ]]; then
         fresh_data=1
         install -d -m 750 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$data"
@@ -836,11 +963,11 @@ install_native() (
     promoted=1
     [[ ! -d $bindir ]] || mv "$bindir" "$stage/old-application"
     mv "$stage/application" "$bindir"
-    if [[ $app == seerr ]]; then
-        install -d -m 755 "$(dirname "$RUNTIME_DIR")"
+    if [[ -n $runtime ]]; then
+        install -d -m 755 "$RUNTIME_ROOT"
         runtime_promoted=1
-        [[ ! -d $RUNTIME_DIR ]] || mv "$RUNTIME_DIR" "$stage/old-runtime"
-        mv "$stage/runtime" "$RUNTIME_DIR"
+        [[ ! -d $runtime ]] || mv "$runtime" "$stage/old-runtime"
+        mv "$stage/runtime" "$runtime"
     elif servarr_app "$app"; then
         touch "$data/update_required"; chown "${ACCOUNT[$app]}:${GROUP[$app]}" "$data/update_required"
     fi
@@ -885,7 +1012,7 @@ render_compose() {
     jq -s --arg media "$MEDIA_ROOT" --arg tz "$TIMEZONE" '
       {name:"servarr",services:(map(. as $app | {
         key:.id, value:({image:.digest,restart:"unless-stopped",
-          ports:([{target:({lidarr:8686,prowlarr:9696,radarr:7878,sonarr:8989,whisparr:6969,"whisparr-v3":6969,seerr:5055,qbittorrent:8080}[.id]),published:(.port|tostring),host_ip:"0.0.0.0",protocol:"tcp"}] +
+          ports:([{target:({lidarr:8686,prowlarr:9696,radarr:7878,sonarr:8989,whisparr:6969,"whisparr-v3":6969,seerr:5055,qbittorrent:8080,sabnzbd:8080}[.id]),published:(.port|tostring),host_ip:"0.0.0.0",protocol:"tcp"}] +
             (if .peer_port then [.peer_port as $p | "tcp", "udp" | {target:$p,published:($p|tostring),host_ip:"0.0.0.0",protocol:.}] else [] end)),
           volumes:([{type:"bind",source:.data,target:(if .id == "seerr" then "/app/config" else "/config" end),bind:{create_host_path:false}}] +
             (if .id == "prowlarr" or .id == "seerr" then [] else [{type:"bind",source:$media,target:$media,bind:{create_host_path:false}}] end)),
@@ -924,9 +1051,16 @@ validate_compose() {
 }
 
 docker_ready() {
-    local app=$1 deadline=$((SECONDS+120)) id status path=/ping port host
+    local app=$1 deadline=$((SECONDS+120)) id status path=/ping port host base
     [[ $app != seerr ]] || path=/api/v1/settings/public
     [[ $app != qbittorrent ]] || path=/
+    if [[ $app == sabnzbd ]]; then
+        path='/api?mode=version'
+        if [[ -f $(sab_config) ]]; then
+            read -r _ _ base _ < <(sab_read "$(sab_config)")
+            [[ $base == - ]] || path=$base$path
+        fi
+    fi
     port=${PORT[$app]}; host=127.0.0.1
     while ((SECONDS < deadline)); do
         id=$(container_for "$app")
@@ -1032,13 +1166,11 @@ install_stack() (
             runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -r "$MEDIA_ROOT"
             runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -w "$MEDIA_ROOT"
         fi
-        if [[ $app == qbittorrent && ! -e $(qbt_config) ]]; then
+        if download_app "$app" && [[ ! -e $(download_config "$app") ]]; then
             # A seeded configuration replaces the image default, which saves outside the shared root.
-            [[ -n ${SAVE_PATH[$app]:-} ]] || die 'Missing qBittorrent download directory.'
-            prepare_save_path "$app" "${SAVE_PATH[$app]}"
-            [[ -d $(dirname "$(qbt_config)") ]] || created_data+=("$(dirname "$(qbt_config)")")
-            seed_qbittorrent_config "$(qbt_config)" "${SAVE_PATH[$app]}"
-            seeded_files+=("$(qbt_config)")
+            [[ -d $(dirname "$(download_config "$app")") ]] || created_data+=("$(dirname "$(download_config "$app")")")
+            seed_download_client "$app"
+            seeded_files+=("$(download_config "$app")")
         fi
     done
     published=1
@@ -1058,7 +1190,7 @@ Media/download root is $MEDIA_ROOT both outside and inside containers.
 External download clients must report paths under that same root.
 Inside the stack use service names and container ports, not localhost or host ports:
 radarr:7878, sonarr:8989, lidarr:8686, prowlarr:9696, whisparr:6969, whisparr-v3:6969,
-qbittorrent:8080. The qBittorrent peer port is published unchanged for TCP and UDP.
+qbittorrent:8080, sabnzbd:8080. The qBittorrent peer port is published unchanged for TCP and UDP.
 Complete app integration/authentication in each application's web interface.
 EOF
     started=1
@@ -1145,6 +1277,11 @@ main() {
             log "  sudo journalctl -u qbittorrent.service | grep -i 'temporary password'"
         fi
         log "  Forward peer port ${PEER_PORT[qbittorrent]} (TCP and UDP) on your router for incoming connections."
+    fi
+    if [[ " ${SELECTED[*]} " == *' sabnzbd '* ]]; then
+        log ''
+        log 'SABnzbd: open it once to run the setup wizard and add your Usenet server.'
+        log '  Its API key (Config > General) is what the media managers need to connect.'
     fi
 }
 
