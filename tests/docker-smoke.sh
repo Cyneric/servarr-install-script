@@ -14,6 +14,7 @@ echo docker > "$STATE_DIR/mode"
 MEDIA_ROOT=/data TIMEZONE=Etc/UTC
 for app in "${SELECTED[@]}"; do
     ACCOUNT[$app]=$app GROUP[$app]=media PORT[$app]=${DEFAULT_PORT[$app]} EXISTING[$app]=0
+    PEER_PORT[$app]=${DEFAULT_PEER_PORT[$app]:-} SAVE_PATH[$app]=$MEDIA_ROOT/downloads/torrents
     [[ $app != seerr ]] || GROUP[$app]=seerr
     read_saved_app "$app"
     check_architecture "$app"

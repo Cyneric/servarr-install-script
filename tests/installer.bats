@@ -17,7 +17,7 @@ teardown() {
 
 @test "sourcing the installer does not create installation state" {
     [ ! -e "$STATE_DIR/mode" ]
-    [ "${#APP_IDS[@]}" -eq 7 ]
+    [ "${#APP_IDS[@]}" -eq 8 ]
     ! valid_app readarr
 }
 
@@ -25,11 +25,13 @@ teardown() {
     parse_selection '3, sonarr 3 whisparr-v3'
     [ "${SELECTED[*]}" = 'radarr sonarr whisparr-v3' ]
     parse_selection all
-    [ "${#SELECTED[@]}" -eq 7 ]
+    [ "${#SELECTED[@]}" -eq 8 ]
+    parse_selection 8
+    [ "${SELECTED[*]}" = qbittorrent ]
 }
 
 @test "invalid and empty selection never index an empty associative key" {
-    for answer in '' '0' '8' 'radarr nonsense' ';touch /tmp/unwanted' '$(false)'; do
+    for answer in '' '0' '9' '10' '08' 'radarr nonsense' ';touch /tmp/unwanted' '$(false)'; do
         run parse_selection "$answer"
         [ "$status" -ne 0 ]
         [[ "$output" != *'bad array subscript'* ]]
@@ -169,7 +171,7 @@ make_records() {
     MODE=docker MEDIA_ROOT=/data TIMEZONE=Etc/UTC
     mkdir -p "$WORK/records"
     for app in "${APP_IDS[@]}"; do
-        ACCOUNT[$app]=$app GROUP[$app]=media PORT[$app]=${DEFAULT_PORT[$app]}
+        ACCOUNT[$app]=$app GROUP[$app]=media PORT[$app]=${DEFAULT_PORT[$app]} PEER_PORT[$app]=${DEFAULT_PEER_PORT[$app]:-}
         write_state "$app" "${IMAGE[$app]}" v1 "${IMAGE[$app]%:*}@sha256:$(printf 'a%.0s' {1..64})" "$WORK/records/$app.json"
         jq '.+{uid:"1001",gid:"1002"}' "$WORK/records/$app.json" > "$WORK/r.tmp"
         mv "$WORK/r.tmp" "$WORK/records/$app.json"
@@ -193,6 +195,102 @@ make_records() {
     jq -e '.services.radarr.volumes[1] | .source=="/srv/library" and .target=="/srv/library"' "$WORK/compose.yaml"
     jq -e '.services.seerr | .user=="1001:1002" and (.environment|has("PUID")|not) and (.volumes|length)==1' "$WORK/compose.yaml"
     jq -e '.services.prowlarr.volumes|length==1' "$WORK/compose.yaml"
+}
+
+@test "Compose publishes qBittorrent peer ports for TCP and UDP without moving the WebUI" {
+    make_records
+    jq '.port=8090 | .peer_port=51413' "$WORK/records/qbittorrent.json" > "$WORK/r.tmp"
+    mv "$WORK/r.tmp" "$WORK/records/qbittorrent.json"
+    render_compose "$WORK/records" "$WORK/compose.yaml"
+    jq -e '.services.qbittorrent.ports == [
+        {target:8080,published:"8090",host_ip:"0.0.0.0",protocol:"tcp"},
+        {target:51413,published:"51413",host_ip:"0.0.0.0",protocol:"tcp"},
+        {target:51413,published:"51413",host_ip:"0.0.0.0",protocol:"udp"}]' "$WORK/compose.yaml"
+    jq -e '.services.qbittorrent.environment | .WEBUI_PORT=="8080" and .TORRENTING_PORT=="51413" and .PUID=="1001"' "$WORK/compose.yaml"
+    jq -e '.services.qbittorrent.volumes[1].target=="/data"' "$WORK/compose.yaml"
+    jq -e '(.services.radarr.ports|length)==1 and (.services.radarr.environment|has("TORRENTING_PORT")|not)' "$WORK/compose.yaml"
+}
+
+@test "peer port is saved and required only for download clients" {
+    ACCOUNT[qbittorrent]=qbittorrent GROUP[qbittorrent]=media PORT[qbittorrent]=8080 PEER_PORT[qbittorrent]=6881
+    write_state qbittorrent https://example.org/q 5.3.1 abc
+    [ "$(jq -r .peer_port "$(state_file qbittorrent)")" = 6881 ]
+    PEER_PORT=()
+    read_saved_app qbittorrent
+    [ "${PEER_PORT[qbittorrent]}" = 6881 ]
+    ACCOUNT[radarr]=radarr GROUP[radarr]=media PORT[radarr]=7878
+    write_state radarr https://example.org/r v1 abc
+    jq -e 'has("peer_port")|not' "$(state_file radarr)"
+    jq 'del(.peer_port)' "$(state_file qbittorrent)" > "$WORK/r.tmp"
+    mv "$WORK/r.tmp" "$(state_file qbittorrent)"
+    run read_saved_app qbittorrent
+    [ "$status" -ne 0 ]
+}
+
+@test "qBittorrent settings are read from both the 5.3 and the older layout" {
+    printf '%s\n' '[BitTorrent]' 'Session\Port=51413' '[WebUI]' 'Port=8090' 'Address=::' 'HTTPS\Enabled=true' > "$WORK/new.conf"
+    [ "$(qbt_read "$WORK/new.conf")" = '8090 51413 :: https' ]
+    printf '%s\n' '[Preferences]' 'Connection\PortRangeMin=6881' 'WebUI\Port=8085' > "$WORK/old.conf"
+    [ "$(qbt_read "$WORK/old.conf")" = '8085 6881 * http' ]
+    printf '%s\n' '[Preferences]' 'WebUI\Port=8085' > "$WORK/nopeer.conf"
+    [ "$(qbt_read "$WORK/nopeer.conf")" = '8085 - * http' ]
+}
+
+@test "seeded qBittorrent config accepts the notice and keeps the WebUI port inside Docker" {
+    ACCOUNT[qbittorrent]=$(id -un) GROUP[qbittorrent]=$(id -gn) PORT[qbittorrent]=8090 PEER_PORT[qbittorrent]=51413
+    MODE=docker DOCKER_DATA="$WORK/docker-data"
+    mkdir -p "$DOCKER_DATA/qbittorrent"
+    seed_qbittorrent_config "$(qbt_config)" /data/downloads/torrents
+    [ "$(qbt_config)" = "$WORK/docker-data/qbittorrent/qBittorrent/qBittorrent.conf" ]
+    [ "$(qbt_read "$(qbt_config)")" = '8080 51413 * http' ]
+    grep -qx 'Accepted=true' "$(qbt_config)"
+    grep -qx 'Session\\DefaultSavePath=/data/downloads/torrents' "$(qbt_config)"
+    grep -qx 'Connection\\UPnP=false' "$(qbt_config)"
+}
+
+@test "qBittorrent native unit uses the managed profile and a group-writable umask" {
+    ACCOUNT[qbittorrent]=qbittorrent GROUP[qbittorrent]=media
+    write_native_unit qbittorrent "$WORK/unit"
+    grep -qx 'ExecStart=/opt/qBittorrent/qbittorrent-nox --profile=/var/lib/qbittorrent' "$WORK/unit"
+    grep -qx 'UMask=0002' "$WORK/unit"
+}
+
+@test "qBittorrent probe uses the login page, bind address and scheme" {
+    data_dir() { printf '%s' "$WORK"; }
+    PORT[qbittorrent]=8090
+    mkdir -p "$WORK/qBittorrent/config"
+    printf '%s\n' '[WebUI]' 'Address=*' > "$WORK/qBittorrent/config/qBittorrent.conf"
+    [ "$(native_probe_url qbittorrent)" = 'http://127.0.0.1:8090/' ]
+    printf '%s\n' '[WebUI]' 'Address=::' 'HTTPS\Enabled=true' > "$WORK/qBittorrent/config/qBittorrent.conf"
+    [ "$(native_probe_url qbittorrent)" = 'https://[::1]:8090/' ]
+}
+
+@test "qBittorrent download is pinned to the published asset digest" {
+    ACCOUNT[qbittorrent]=$(id -un) GROUP[qbittorrent]=$(id -gn)
+    printf payload > "$WORK/payload"
+    sum=$(sha256sum "$WORK/payload" | cut -d' ' -f1)
+    resolve_github_release() {
+        jq -n --arg digest "sha256:$DIGEST" '{tag_name:"release-5.3.1_v2.1.3",assets:[
+            {name:"x86_64-qbittorrent-nox",browser_download_url:"https://example.org/q",digest:$digest},
+            {name:"aarch64-qbittorrent-nox",browser_download_url:"https://example.org/wrong",digest:$digest}]}' > "$3"
+    }
+    fetch() { cp "$WORK/payload" "$2"; }
+    mkdir "$WORK/good" "$WORK/bad"
+    DIGEST=$sum prepare_qbittorrent "$WORK/good"
+    [ "$VERSION" = 5.3.1_v2.1.3 ] && [ "$SOURCE" = https://example.org/q ]
+    [ -x "$WORK/good/application/qbittorrent-nox" ]
+    DIGEST=$(printf 'b%.0s' {1..64}) run prepare_qbittorrent "$WORK/bad"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'does not match'* ]]
+}
+
+@test "media and download directories reject system locations by path component" {
+    dedicated_path /data
+    dedicated_path /library
+    dedicated_path /srv/downloads
+    ! dedicated_path /var/lib/media
+    ! dedicated_path /opt
+    ! dedicated_path /usr/share/media
 }
 
 @test "backup data can be restored including its contents" {

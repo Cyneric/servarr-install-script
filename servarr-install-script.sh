@@ -4,17 +4,20 @@
 # Deliberately self-contained: download this file, then run sudo bash ./servarr-install-script.sh.
 set -Eeuo pipefail
 
-readonly SCRIPT_VERSION=4.0.1
-readonly SCRIPT_DATE=2026-11-22
+readonly SCRIPT_VERSION=4.1.0
+readonly SCRIPT_DATE=2026-12-13
 readonly SCRIPT_URL=https://github.com/Cyneric/servarr-install-script
 readonly NODE_VERSION=22.23.5 PNPM_VERSION=10.24.0
-APP_IDS=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr)
-declare -gA LABEL=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]='Whisparr v2' [whisparr-v3]='Whisparr v3' [seerr]=Seerr)
-declare -gA BINARY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr [seerr]=Seerr)
-declare -gA DIRECTORY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr-v3 [seerr]=Seerr)
-declare -gA DEFAULT_PORT=([lidarr]=8686 [prowlarr]=9696 [radarr]=7878 [sonarr]=8989 [whisparr]=6969 [whisparr-v3]=6970 [seerr]=5055)
-declare -gA IMAGE=([lidarr]=lscr.io/linuxserver/lidarr:latest [prowlarr]=lscr.io/linuxserver/prowlarr:latest [radarr]=lscr.io/linuxserver/radarr:latest [sonarr]=lscr.io/linuxserver/sonarr:latest [whisparr]=ghcr.io/hotio/whisparr:v2 [whisparr-v3]=ghcr.io/hotio/whisparr:v3 [seerr]=ghcr.io/seerr-team/seerr:latest)
-declare -gA ACCOUNT=() GROUP=() PORT=() EXISTING=()
+# Append new applications so existing menu numbers stay stable.
+APP_IDS=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr qbittorrent)
+declare -gA LABEL=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]='Whisparr v2' [whisparr-v3]='Whisparr v3' [seerr]=Seerr [qbittorrent]=qBittorrent)
+declare -gA BINARY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr [seerr]=Seerr [qbittorrent]=qbittorrent-nox)
+declare -gA DIRECTORY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr-v3 [seerr]=Seerr [qbittorrent]=qBittorrent)
+declare -gA DEFAULT_PORT=([lidarr]=8686 [prowlarr]=9696 [radarr]=7878 [sonarr]=8989 [whisparr]=6969 [whisparr-v3]=6970 [seerr]=5055 [qbittorrent]=8080)
+declare -gA IMAGE=([lidarr]=lscr.io/linuxserver/lidarr:latest [prowlarr]=lscr.io/linuxserver/prowlarr:latest [radarr]=lscr.io/linuxserver/radarr:latest [sonarr]=lscr.io/linuxserver/sonarr:latest [whisparr]=ghcr.io/hotio/whisparr:v2 [whisparr-v3]=ghcr.io/hotio/whisparr:v3 [seerr]=ghcr.io/seerr-team/seerr:latest [qbittorrent]=lscr.io/linuxserver/qbittorrent:latest)
+# Download clients also listen on a peer port (TCP and UDP), published unchanged in Docker.
+declare -gA DEFAULT_PEER_PORT=([qbittorrent]=6881)
+declare -gA ACCOUNT=() GROUP=() PORT=() PEER_PORT=() SAVE_PATH=() EXISTING=()
 SELECTED=()
 MODE='' ARCH='' OS_ID='' OS_VERSION='' OS_CODENAME='' MEDIA_ROOT=/data TIMEZONE=Etc/UTC
 STATE_DIR=/var/lib/servarr-installer
@@ -35,6 +38,8 @@ valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535)); }
 # Deliberately constrain paths used by systemd, Compose and recovery commands.
 valid_path() { [[ $1 =~ ^/[a-zA-Z0-9_./-]+$ && $1 != / && $1 != *'/../'* && $1 != */.. && $1 != *'/./'* ]]; }
 media_app() { [[ $1 != prowlarr && $1 != seerr ]]; }
+servarr_app() { [[ $1 != seerr && $1 != qbittorrent ]]; }
+peer_app() { [[ -v DEFAULT_PEER_PORT[$1] ]]; }
 data_dir() { if [[ $MODE == docker ]]; then printf '%s/%s' "$DOCKER_DATA" "$1"; else printf '/var/lib/%s' "$1"; fi; }
 bin_dir() { printf '/opt/%s' "${DIRECTORY[$1]}"; }
 state_file() { printf '%s/apps/%s.json' "$STATE_DIR" "$1"; }
@@ -54,7 +59,10 @@ parse_selection() {
     SELECTED=()
     if [[ $answer == all ]]; then SELECTED=("${APP_IDS[@]}"); return 0; fi
     for token in $answer; do
-        if [[ $token =~ ^[1-7]$ ]]; then id=${APP_IDS[$((token-1))]}; else id=$token; fi
+        if [[ $token =~ ^[1-9][0-9]?$ ]]; then
+            ((token <= ${#APP_IDS[@]})) || { SELECTED=(); return 1; }
+            id=${APP_IDS[$((token-1))]}
+        else id=$token; fi
         valid_app "$id" || { SELECTED=(); return 1; }
         if [[ ! -v seen[$id] ]]; then SELECTED+=("$id"); seen[$id]=1; fi
     done
@@ -121,8 +129,73 @@ assert_real_path() {
 
 native_unit_exists() { [[ $(systemctl show "$1.service" -p LoadState --value) != not-found ]]; }
 
+# Media and download directories must stay out of system and installer locations.
+dedicated_path() {
+    local system
+    valid_path "$1" || return 1
+    for system in /opt /etc /var/lib /usr /root /proc /sys /dev /boot /run /bin /sbin /lib; do
+        [[ $1 != "$system" && $1 != "$system"/* ]] || return 1
+    done
+}
+
+qbt_config() {
+    if [[ $MODE == docker ]]; then printf '%s/qBittorrent/qBittorrent.conf' "$(data_dir qbittorrent)"
+    else printf '%s/qBittorrent/config/qBittorrent.conf' "$(data_dir qbittorrent)"; fi
+}
+
+# Prints "webui-port peer-port address scheme"; "-" marks a missing value.
+# qBittorrent 5.3 moved WebUI keys from [Preferences] to [WebUI]; read both layouts.
+qbt_read() {
+    python3 - "$1" <<'PY'
+import configparser, sys
+c = configparser.RawConfigParser(strict=False, interpolation=None)
+c.optionxform = str
+c.read(sys.argv[1], encoding='utf-8')
+def get(*keys):
+    for section, key in keys:
+        value = c.get(section, key, fallback='').strip()
+        if value:
+            return value
+    return ''
+webui = get(('WebUI', 'Port'), ('Preferences', 'WebUI\\Port')) or '8080'
+peer = get(('BitTorrent', 'Session\\Port'), ('Preferences', 'Connection\\PortRangeMin')) or '-'
+address = get(('WebUI', 'Address'), ('Preferences', 'WebUI\\Address')) or '*'
+https = get(('WebUI', 'HTTPS\\Enabled'), ('Preferences', 'WebUI\\HTTPS\\Enabled')).lower() == 'true'
+print(webui, peer, address, 'https' if https else 'http')
+PY
+}
+
+# Creates missing directories top-down for the client's account and media group. Existing
+# directories are never re-owned; the client only has to be able to write to the final one.
+prepare_save_path() {
+    local app=$1 path=$2 cursor missing=()
+    assert_real_path "$path"
+    cursor=$path
+    while [[ $cursor != / && ! -d $cursor ]]; do missing=("$cursor" "${missing[@]}"); cursor=$(dirname "$cursor"); done
+    for cursor in "${missing[@]}"; do install -d -m 2775 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$cursor"; done
+    runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -w "$path" || die "${LABEL[$app]} cannot write to $path. Grant ${ACCOUNT[$app]}:${GROUP[$app]} access first."
+}
+
+# Seeds only a missing configuration; later changes made in the web UI are preserved.
+seed_qbittorrent_config() {
+    local app=qbittorrent file=$1 save=$2 dir webui=${PORT[qbittorrent]}
+    # Inside the container the WebUI always listens on 8080; Compose maps the host port.
+    [[ $MODE != docker ]] || webui=8080
+    dir=$(dirname "$file")
+    [[ $MODE == docker ]] || install -d -m 750 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$(dirname "$dir")"
+    install -d -m 750 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$dir"
+    {
+        printf '%s\n' '[LegalNotice]' 'Accepted=true' '' '[BitTorrent]'
+        printf '%s\n' "Session\\DefaultSavePath=$save" "Session\\Port=${PEER_PORT[$app]}" '' '[Preferences]'
+        # UPnP cannot map ports from inside a Docker bridge network.
+        [[ $MODE != docker ]] || printf '%s\n' 'Connection\UPnP=false'
+        printf '%s\n' "WebUI\\Port=$webui"
+    } > "$file"
+    chown "${ACCOUNT[$app]}:${GROUP[$app]}" "$file"; chmod 640 "$file"
+}
+
 inspect_native() {
-    local app=$1 unit="${1}.service" fragment command user group masked
+    local app=$1 unit="${1}.service" fragment command user group masked config webui peer
     local bindir datadir
     bindir=$(bin_dir "$app"); datadir="/var/lib/$app"
     assert_real_path "$bindir"; assert_real_path "$datadir"
@@ -135,6 +208,11 @@ inspect_native() {
         if [[ $app == seerr ]]; then
             [[ -f $(state_file "$app") ]] || die 'Only installer-managed native Seerr reinstalls are supported.'
             [[ $command == *"$RUNTIME_DIR/"* && $command == *'/opt/Seerr/dist/index.js'* ]] || die 'Custom Seerr command; refusing replacement.'
+        elif [[ $app == qbittorrent ]]; then
+            [[ -f $(state_file "$app") ]] || die 'Only installer-managed native qBittorrent reinstalls are supported.'
+            [[ $command == *"path=$bindir/${BINARY[$app]} ;"* ]] || die "Custom qBittorrent binary in $unit; refusing replacement."
+            [[ $command =~ --profile=([^\ ;]+) ]] || die "Missing profile directory in $unit"
+            [[ ${BASH_REMATCH[1]%/} == "$datadir" ]] || die "Custom qBittorrent profile directory in $unit"
         else
             [[ $command == *"path=$bindir/${BINARY[$app]} ;"* && $command == *"-data=$datadir"* ]] || die "Custom binary/data paths in $unit; manual migration required."
             # Check the complete -data token, not a prefix such as /var/lib/radarr-other.
@@ -150,6 +228,12 @@ inspect_native() {
             [[ -f /etc/seerr/seerr.conf && ! -L /etc/seerr/seerr.conf ]] || die 'Missing or symlinked Seerr environment file.'
             [[ $(sed -n 's/^CONFIG_DIRECTORY=//p' /etc/seerr/seerr.conf) == /var/lib/seerr ]] || die 'Custom Seerr data directory; manual migration required.'
             PORT[$app]=$(sed -n 's/^PORT=//p' /etc/seerr/seerr.conf)
+        elif [[ $app == qbittorrent ]]; then
+            config=$(qbt_config)
+            [[ -f $config && ! -L $config ]] || die "Missing or symlinked qBittorrent configuration: $config"
+            read -r webui peer _ < <(qbt_read "$config")
+            PORT[$app]=$webui PEER_PORT[$app]=$peer
+            valid_port "${PEER_PORT[$app]}" || die 'Cannot determine the existing qBittorrent peer port.'
         elif [[ -f $datadir/config.xml ]]; then
             if [[ $app == whisparr ]] && grep -Eqi '<Branch>eros[^<]*</Branch>|<GithubOwnerRepo>whisparr/whisparr-eros</GithubOwnerRepo>' "$datadir/config.xml"; then
                 die 'Whisparr v3 detected in the legacy v2 directory. Move it explicitly; refusing a v2 downgrade.'
@@ -225,11 +309,15 @@ read_saved_app() {
     GROUP[$app]=$(jq -er '.group' "$saved")
     PORT[$app]=$(jq -er '.port | tostring' "$saved")
     if ! valid_account "${ACCOUNT[$app]}" || ! valid_account "${GROUP[$app]}" || ! valid_port "${PORT[$app]}"; then die "Invalid saved configuration for $app"; fi
+    if peer_app "$app"; then
+        PEER_PORT[$app]=$(jq -r '.peer_port // empty | tostring' "$saved")
+        valid_port "${PEER_PORT[$app]}" || die "Invalid saved peer port for $app"
+    fi
     EXISTING[$app]=1
 }
 
 configure() {
-    local answer id i=1 saved_mode user group port settings
+    local answer id i=1 saved_mode user group port path settings
     if [[ -f $STATE_DIR/mode ]]; then
         saved_mode=$(cat "$STATE_DIR/mode")
         [[ $saved_mode == native || $saved_mode == docker ]] || die 'Invalid saved deployment mode.'
@@ -252,7 +340,7 @@ configure() {
     check_docker_environment
     for id in "${SELECTED[@]}"; do
         check_architecture "$id"
-        ACCOUNT[$id]=$id GROUP[$id]=media PORT[$id]=${DEFAULT_PORT[$id]} EXISTING[$id]=0
+        ACCOUNT[$id]=$id GROUP[$id]=media PORT[$id]=${DEFAULT_PORT[$id]} PEER_PORT[$id]=${DEFAULT_PEER_PORT[$id]:-} EXISTING[$id]=0
         [[ $id != seerr ]] || GROUP[$id]=seerr
         read_saved_app "$id"
         inspect_native "$id"
@@ -268,6 +356,17 @@ configure() {
             prompt port "${LABEL[$id]} host port" "${PORT[$id]}"
             valid_port "$port" || die 'Port must be an integer from 1 to 65535.'
             PORT[$id]=$port
+            if peer_app "$id"; then
+                prompt port "${LABEL[$id]} peer port (TCP and UDP)" "${PEER_PORT[$id]}"
+                valid_port "$port" || die 'Port must be an integer from 1 to 65535.'
+                [[ $port != "${PORT[$id]}" ]] || die 'The peer port must differ from the web interface port.'
+                PEER_PORT[$id]=$port
+                if [[ $MODE == native ]]; then
+                    prompt path "${LABEL[$id]} download directory" /data/downloads/torrents
+                    dedicated_path "$path" || die 'Select a dedicated download directory without spaces or traversal.'
+                    SAVE_PATH[$id]=$path
+                fi
+            fi
         fi
     done
     if [[ $MODE == docker ]]; then
@@ -283,13 +382,21 @@ configure() {
             prompt MEDIA_ROOT 'Common parent directory for downloads and media' /data
         fi
         valid_path "$MEDIA_ROOT" || die 'Use a simple absolute media path without spaces or traversal.'
-        [[ $MEDIA_ROOT != /opt* && $MEDIA_ROOT != /etc* && $MEDIA_ROOT != /var/lib* && $MEDIA_ROOT != /usr* && $MEDIA_ROOT != /root* && $MEDIA_ROOT != /proc* && $MEDIA_ROOT != /sys* && $MEDIA_ROOT != /dev* ]] || die 'Select a dedicated media/download directory.'
+        dedicated_path "$MEDIA_ROOT" || die 'Select a dedicated media/download directory.'
         [[ $TIMEZONE =~ ^[a-zA-Z0-9_+/-]+$ && $TIMEZONE != *..* && -f /usr/share/zoneinfo/$TIMEZONE ]] || die 'Unknown timezone.'
+        # Downloads must live under the shared root so imports can hardlink.
+        for id in "${SELECTED[@]}"; do
+            if peer_app "$id" && [[ ${EXISTING[$id]} == 0 ]]; then SAVE_PATH[$id]=$MEDIA_ROOT/downloads/torrents; fi
+        done
     fi
     log ''
     log "Installation summary ($SCRIPT_VERSION): $MODE on $OS_ID $OS_VERSION / $ARCH"
     for id in "${SELECTED[@]}"; do
         log "  ${LABEL[$id]}: ${ACCOUNT[$id]}:${GROUP[$id]}, host port ${PORT[$id]}, data $(data_dir "$id")"
+        if peer_app "$id"; then
+            log "    Peer port ${PEER_PORT[$id]} (TCP and UDP)"
+            [[ -z ${SAVE_PATH[$id]:-} ]] || log "    Downloads: ${SAVE_PATH[$id]}"
+        fi
         [[ $MODE != docker ]] || log "    Image channel: ${IMAGE[$id]}"
     done
     if [[ $MODE == docker ]]; then
@@ -406,6 +513,26 @@ prepare_binary() {
     chown -R "${ACCOUNT[$app]}:${GROUP[$app]}" "$stage/application"
 }
 
+# Static builds run unchanged on every supported distribution, unlike the distro packages.
+prepare_qbittorrent() {
+    local stage=$1 arch asset digest
+    case $ARCH in amd64) arch=x86_64;; arm64) arch=aarch64;; armhf) arch=armv7;; *) die 'Unsupported qBittorrent architecture';; esac
+    resolve_github_release userdocs/qbittorrent-nox-static '' "$stage/release.json"
+    VERSION=$(jq -er .tag_name "$stage/release.json")
+    [[ $VERSION =~ ^release-[0-9]+\.[0-9]+\.[0-9]+_v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Unsupported qBittorrent release tag.'
+    VERSION=${VERSION#release-}
+    asset=$(jq -ec --arg name "$arch-qbittorrent-nox" '[.assets[] | select(.name == $name)] | if length == 1 then .[0] else error("Missing or ambiguous qBittorrent asset") end' "$stage/release.json")
+    SOURCE=$(jq -er .browser_download_url <<< "$asset")
+    digest=$(jq -r '.digest // empty' <<< "$asset")
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || die 'The qBittorrent release asset has no published SHA-256 digest.'
+    mkdir "$stage/application"
+    fetch "$SOURCE" "$stage/application/${BINARY[qbittorrent]}"
+    PAYLOAD_SHA=$(sha256sum "$stage/application/${BINARY[qbittorrent]}" | cut -d' ' -f1)
+    [[ sha256:$PAYLOAD_SHA == "$digest" ]] || die 'The qBittorrent download does not match its published SHA-256 digest.'
+    chmod 755 "$stage/application/${BINARY[qbittorrent]}"
+    chown -R "${ACCOUNT[qbittorrent]}:${GROUP[qbittorrent]}" "$stage/application"
+}
+
 prepare_seerr() {
     local stage=$1 arch nodefile root commit manager engine mem
     ensure_packages git xz-utils build-essential python3
@@ -490,9 +617,10 @@ EOF
 write_state() {
     local app=$1 source=$2 version=$3 digest=${4:-} out=${5:-$(state_file "$1")}
     jq -n --arg id "$app" --arg mode "$MODE" --arg user "${ACCOUNT[$app]}" --arg group "${GROUP[$app]}" \
-        --argjson port "${PORT[$app]}" --arg source "$source" --arg version "$version" --arg digest "$digest" \
+        --argjson port "${PORT[$app]}" --argjson peer "${PEER_PORT[$app]:-null}" --arg source "$source" --arg version "$version" --arg digest "$digest" \
         --arg data "$(data_dir "$app")" --arg installer "$SCRIPT_VERSION" \
-        '{id:$id,mode:$mode,user:$user,group:$group,port:$port,source:$source,version:$version,digest:$digest,data:$data,installer:$installer}' > "$out.tmp"
+        '{id:$id,mode:$mode,user:$user,group:$group,port:$port,source:$source,version:$version,digest:$digest,data:$data,installer:$installer}
+         + (if $peer == null then {} else {peer_port:$peer} end)' > "$out.tmp"
     chmod 600 "$out.tmp"
     mv "$out.tmp" "$out"
 }
@@ -516,6 +644,24 @@ Environment=NODE_ENV=production
 Environment=NEXT_TELEMETRY_DISABLED=1
 EnvironmentFile=/etc/seerr/seerr.conf
 ExecStart=$RUNTIME_DIR/bin/node $bindir/dist/index.js
+Restart=on-failure
+TimeoutStopSec=60
+[Install]
+WantedBy=multi-user.target
+EOF
+    elif [[ $app == qbittorrent ]]; then
+        # UMask 0002 keeps downloads group-writable so the media managers can hardlink and clean up.
+        cat > "$file" <<EOF
+[Unit]
+Description=qBittorrent
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=${ACCOUNT[$app]}
+Group=${GROUP[$app]}
+UMask=0002
+ExecStart=$bindir/${BINARY[$app]} --profile=/var/lib/$app
 Restart=on-failure
 TimeoutStopSec=60
 [Install]
@@ -549,6 +695,12 @@ initialize_native_config() {
             printf 'PORT=%s\nCONFIG_DIRECTORY=/var/lib/seerr\n' "${PORT[$app]}" > /etc/seerr/seerr.conf
             chown "root:${GROUP[$app]}" /etc/seerr/seerr.conf; chmod 640 /etc/seerr/seerr.conf
         fi
+    elif [[ $app == qbittorrent ]]; then
+        if [[ ! -e $(qbt_config) ]]; then
+            [[ -n ${SAVE_PATH[$app]:-} ]] || die 'Missing qBittorrent download directory.'
+            prepare_save_path "$app" "${SAVE_PATH[$app]}"
+            seed_qbittorrent_config "$(qbt_config)" "${SAVE_PATH[$app]}"
+        fi
     elif [[ ! -e $data/config.xml ]]; then
         printf '<Config><Port>%s</Port></Config>\n' "${PORT[$app]}" > "$data/config.xml"
         chown "${ACCOUNT[$app]}:${GROUP[$app]}" "$data/config.xml"; chmod 640 "$data/config.xml"
@@ -556,11 +708,13 @@ initialize_native_config() {
 }
 
 native_ready() {
-    local app=$1 deadline=$((SECONDS+60)) consecutive=0 url
+    local app=$1 deadline=$((SECONDS+60)) consecutive=0 url insecure=()
     url=$(native_probe_url "$app")
+    # A local probe of a self-signed WebUI certificate proves liveness, not identity.
+    [[ $url != https:* ]] || insecure=(--insecure)
     while ((SECONDS < deadline)); do
         if systemctl is-active --quiet "$app.service"; then
-            if curl -fs --connect-timeout 1 --max-time 2 "$url" >/dev/null; then
+            if curl -fs "${insecure[@]}" --connect-timeout 1 --max-time 2 "$url" >/dev/null; then
                 ((consecutive+=1)); ((consecutive < 3)) || return 0
             else consecutive=0; fi
         else consecutive=0; fi
@@ -573,6 +727,15 @@ native_probe_url() {
     local app=$1
     if [[ $app == seerr ]]; then
         printf 'http://127.0.0.1:%s/api/v1/settings/public' "${PORT[$app]}"
+        return
+    fi
+    if [[ $app == qbittorrent ]]; then
+        local address scheme
+        # The API needs a login; the login page itself answers 200 without one.
+        read -r _ _ address scheme < <(qbt_read "$(qbt_config)")
+        case $address in '*'|0.0.0.0) address=127.0.0.1;; '::') address='::1';; esac
+        [[ $address != *:* ]] || address="[$address]"
+        printf '%s://%s:%s/' "$scheme" "$address" "${PORT[$app]}"
         return
     fi
     python3 - "$(data_dir "$app")/config.xml" "${PORT[$app]:-${DEFAULT_PORT[$app]}}" <<'PY'
@@ -625,12 +788,18 @@ install_native() (
     }
     trap native_cleanup EXIT
     trap 'exit 130' INT; trap 'exit 143' TERM
-    ensure_packages curl ca-certificates jq python3 tar gzip sqlite3 libsqlite3-0 libicu-dev
+    ensure_packages curl ca-certificates jq python3 tar gzip
+    # The static qBittorrent build needs none of the .NET/Node runtime libraries.
+    [[ $app == qbittorrent ]] || ensure_packages sqlite3 libsqlite3-0 libicu-dev
     [[ $app != lidarr ]] || ensure_packages libchromaprint-tools mediainfo
     ensure_account "${ACCOUNT[$app]}" "${GROUP[$app]}"
     install -d -m 755 "$STAGING_ROOT"
     stage=$(mktemp -d "$STAGING_ROOT/.servarr-$app.XXXXXXXX")
-    if [[ $app == seerr ]]; then prepare_seerr "$stage"; else prepare_binary "$app" "$stage"; fi
+    case $app in
+        seerr) prepare_seerr "$stage";;
+        qbittorrent) prepare_qbittorrent "$stage";;
+        *) prepare_binary "$app" "$stage";;
+    esac
     if [[ ${EXISTING[$app]} == 1 ]]; then
         systemctl is-active --quiet "$app.service" && was_active=1
         was_enabled=$(systemctl is-enabled "$app.service" 2>/dev/null) || true
@@ -672,7 +841,7 @@ install_native() (
         runtime_promoted=1
         [[ ! -d $RUNTIME_DIR ]] || mv "$RUNTIME_DIR" "$stage/old-runtime"
         mv "$stage/runtime" "$RUNTIME_DIR"
-    else
+    elif servarr_app "$app"; then
         touch "$data/update_required"; chown "${ACCOUNT[$app]}:${GROUP[$app]}" "$data/update_required"
     fi
     install -m 644 "$stage/unit.service" "$unit"
@@ -716,14 +885,16 @@ render_compose() {
     jq -s --arg media "$MEDIA_ROOT" --arg tz "$TIMEZONE" '
       {name:"servarr",services:(map(. as $app | {
         key:.id, value:({image:.digest,restart:"unless-stopped",
-          ports:[{target:({lidarr:8686,prowlarr:9696,radarr:7878,sonarr:8989,whisparr:6969,"whisparr-v3":6969,seerr:5055}[.id]),published:(.port|tostring),host_ip:"0.0.0.0",protocol:"tcp"}],
+          ports:([{target:({lidarr:8686,prowlarr:9696,radarr:7878,sonarr:8989,whisparr:6969,"whisparr-v3":6969,seerr:5055,qbittorrent:8080}[.id]),published:(.port|tostring),host_ip:"0.0.0.0",protocol:"tcp"}] +
+            (if .peer_port then [.peer_port as $p | "tcp", "udp" | {target:$p,published:($p|tostring),host_ip:"0.0.0.0",protocol:.}] else [] end)),
           volumes:([{type:"bind",source:.data,target:(if .id == "seerr" then "/app/config" else "/config" end),bind:{create_host_path:false}}] +
             (if .id == "prowlarr" or .id == "seerr" then [] else [{type:"bind",source:$media,target:$media,bind:{create_host_path:false}}] end)),
           environment:{TZ:$tz}}
           + (if .id == "seerr" then {user:(.uid+":"+.gid),init:true,environment:{TZ:$tz,PORT:"5055",LOG_LEVEL:"info"},
               cap_drop:["ALL"],security_opt:["no-new-privileges:true"],
               healthcheck:{test:["CMD-SHELL","wget -q --spider http://localhost:5055/api/v1/settings/public || exit 1"],start_period:"20s",interval:"15s",timeout:"3s",retries:3}}
-            else {environment:{TZ:$tz,PUID:.uid,PGID:.gid,UMASK:"002"}} end))
+            else {environment:({TZ:$tz,PUID:.uid,PGID:.gid,UMASK:"002"}
+              + (if .peer_port then {WEBUI_PORT:"8080",TORRENTING_PORT:(.peer_port|tostring)} else {} end))} end))
       })|from_entries)}' "$records"/*.json > "$output"
 }
 
@@ -755,6 +926,7 @@ validate_compose() {
 docker_ready() {
     local app=$1 deadline=$((SECONDS+120)) id status path=/ping port host
     [[ $app != seerr ]] || path=/api/v1/settings/public
+    [[ $app != qbittorrent ]] || path=/
     port=${PORT[$app]}; host=127.0.0.1
     while ((SECONDS < deadline)); do
         id=$(container_for "$app")
@@ -768,8 +940,8 @@ docker_ready() {
 }
 
 install_stack() (
-    local stage='' backup='' app saved id digest uid gid platform started=0 complete=0 published=0
-    local -a stopped_apps=() created_data=()
+    local stage='' backup='' app saved id digest uid gid platform started=0 complete=0 published=0 i
+    local -a stopped_apps=() created_data=() seeded_files=()
     # shellcheck disable=SC2329
     docker_cleanup() {
         local result=$?
@@ -792,7 +964,9 @@ install_stack() (
                     done
                 fi
                 for app in "${stopped_apps[@]}"; do docker start "$app" >/dev/null; done
-                for app in "${created_data[@]}"; do rmdir -- "$app"; done
+                for app in "${seeded_files[@]}"; do rm -f -- "$app"; done
+                # Newest first, so nested directories are empty before their parents.
+                for ((i=${#created_data[@]}-1; i>=0; i--)); do rmdir -- "${created_data[i]}"; done
             fi
         fi
         [[ -z $stage ]] || rm -rf -- "$stage"
@@ -858,6 +1032,14 @@ install_stack() (
             runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -r "$MEDIA_ROOT"
             runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -w "$MEDIA_ROOT"
         fi
+        if [[ $app == qbittorrent && ! -e $(qbt_config) ]]; then
+            # A seeded configuration replaces the image default, which saves outside the shared root.
+            [[ -n ${SAVE_PATH[$app]:-} ]] || die 'Missing qBittorrent download directory.'
+            prepare_save_path "$app" "${SAVE_PATH[$app]}"
+            [[ -d $(dirname "$(qbt_config)") ]] || created_data+=("$(dirname "$(qbt_config)")")
+            seed_qbittorrent_config "$(qbt_config)" "${SAVE_PATH[$app]}"
+            seeded_files+=("$(qbt_config)")
+        fi
     done
     published=1
     cp "$stage/compose.yaml" "$STACK_DIR/compose.yaml"
@@ -875,7 +1057,8 @@ Do not use down -v. Persistent configuration: $DOCKER_DATA
 Media/download root is $MEDIA_ROOT both outside and inside containers.
 External download clients must report paths under that same root.
 Inside the stack use service names and container ports, not localhost or host ports:
-radarr:7878, sonarr:8989, lidarr:8686, prowlarr:9696, whisparr:6969, whisparr-v3:6969.
+radarr:7878, sonarr:8989, lidarr:8686, prowlarr:9696, whisparr:6969, whisparr-v3:6969,
+qbittorrent:8080. The qBittorrent peer port is published unchanged for TCP and UDP.
 Complete app integration/authentication in each application's web interface.
 EOF
     started=1
@@ -885,32 +1068,45 @@ EOF
     log "Stack ready. Offline backups: $backup"
 )
 
+# True when the managed instance of $app already holds the listener, e.g. during an update.
+port_owned_by() {
+    local app=$1 port=$2 proto=$3 pid container
+    [[ ${EXISTING[$app]} == 1 ]] || return 1
+    if [[ $MODE == native ]]; then
+        pid=$(systemctl show "$app.service" -p MainPID --value)
+        [[ $pid =~ ^[1-9][0-9]*$ ]] && ss -H -lnp "--$proto" "sport = :$port" | grep -q "pid=$pid,"
+    else
+        container=$(container_for "$app")
+        [[ -n $container ]] && docker inspect "$container" | jq -e --arg port "$port" --arg proto "$proto" \
+            '.[0] | .State.Running and ([(.NetworkSettings.Ports // {}) | to_entries[] | select(.key | endswith("/" + $proto)) | .value // [] | .[] | .HostPort] | index($port) != null)' >/dev/null
+    fi
+}
+
 check_ports() {
-    local app port state_file_path known other pid container
+    local app port proto entry state_file_path other peer
+    local -a ports
     local -A used=()
     for state_file_path in "$STATE_DIR"/apps/*.json; do
         [[ -f $state_file_path ]] || continue
         other=$(jq -er .id "$state_file_path")
         port=$(jq -er '.port|tostring' "$state_file_path")
         used[$port]=$other
+        peer=$(jq -r '.peer_port // empty | tostring' "$state_file_path")
+        [[ -z $peer ]] || used[$peer]=$other
     done
     for app in "${SELECTED[@]}"; do
-        port=${PORT[$app]}
-        if [[ ${used[$port]:-$app} != "$app" ]]; then die "Port $port also belongs to ${used[$port]}. Choose different ports."; fi
-        used[$port]=$app
-        if ss -H -ltn "sport = :$port" | grep -q .; then
-            known=false
-            if [[ ${EXISTING[$app]} == 1 ]]; then
-                if [[ $MODE == native ]]; then
-                    pid=$(systemctl show "$app.service" -p MainPID --value)
-                    if [[ $pid =~ ^[1-9][0-9]*$ ]] && ss -H -ltnp "sport = :$port" | grep -q "pid=$pid,"; then known=true; fi
-                else
-                    container=$(container_for "$app")
-                    if [[ -n $container ]] && docker inspect "$container" | jq -e --arg port "$port" '.[0] | .State.Running and ([.NetworkSettings.Ports[]? // [] | .[] | .HostPort] | index($port) != null)' >/dev/null; then known=true; fi
-                fi
-            fi
-            [[ $known == true ]] || die "Host port $port is already in use. Stop the conflicting service or select another port."
+        ports=("${PORT[$app]}/tcp")
+        if peer_app "$app"; then
+            [[ ${PEER_PORT[$app]} != "${PORT[$app]}" ]] || die "${LABEL[$app]} peer and web interface ports must differ."
+            ports+=("${PEER_PORT[$app]}/tcp" "${PEER_PORT[$app]}/udp")
         fi
+        for entry in "${ports[@]}"; do
+            port=${entry%/*} proto=${entry#*/}
+            if [[ ${used[$port]:-$app} != "$app" ]]; then die "Port $port also belongs to ${used[$port]}. Choose different ports."; fi
+            used[$port]=$app
+            ss -H -ln "--$proto" "sport = :$port" | grep -q . || continue
+            port_owned_by "$app" "$port" "$proto" || die "Host port $port/$proto is already in use. Stop the conflicting service or select another port."
+        done
     done
 }
 
@@ -940,6 +1136,16 @@ main() {
     [[ $host != *:* ]] || host="[$host]"
     log 'Installation complete:'
     for app in "${SELECTED[@]}"; do log "  ${LABEL[$app]}: http://$host:${PORT[$app]}"; done
+    if [[ " ${SELECTED[*]} " == *' qbittorrent '* ]]; then
+        log ''
+        log 'qBittorrent: user admin. Until you set a password, each start logs a new temporary one:'
+        if [[ $MODE == docker ]]; then
+            log "  sudo docker compose --project-directory $STACK_DIR logs qbittorrent | grep -i 'temporary password'"
+        else
+            log "  sudo journalctl -u qbittorrent.service | grep -i 'temporary password'"
+        fi
+        log "  Forward peer port ${PEER_PORT[qbittorrent]} (TCP and UDP) on your router for incoming connections."
+    fi
 }
 
 # Sourceable by the regression harness; sourcing never installs or invokes main.

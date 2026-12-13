@@ -1,8 +1,25 @@
 # Validation evidence
 
+## Installer 4.1.0 (qBittorrent)
+
+Checked locally on 2026-12-13 in disposable systemd containers on Docker Desktop's Linux engine, amd64.
+
+| Check | Environment | Result |
+| --- | --- | --- |
+| ShellCheck 0.11.0 | Installer and all shell test scripts | Passed |
+| Bats regression suite | Debian 12 | 38 tests passed |
+| Native fresh installation and reinstall | Debian 12; qBittorrent 5.3.1 (libtorrent 2.1.3) | Passed; ports read back from the 5.3 configuration layout, data marker and disabled enablement preserved |
+| Native fresh installation and reinstall | Debian 13; Radarr 7.0.3.10918 | Passed (regression) |
+| Docker complete stack, selective update and fault injection | Debian 12; all eight applications | Passed |
+| Docker shared storage | Debian 12 stack | A file written by qBittorrent's identity with its umask was hardlinked by Radarr |
+
+The remaining distributions and arm64 have not been run for 4.1.0 yet.
+
+## Installer 4.0.0
+
 Installer 4.0.0, checked locally on 2026-09-11. Tests used disposable Linux systemd containers on Docker Desktop's Linux engine. No installation tests targeted a production server. These results describe the tested snapshot; upstream downloads can change afterward.
 
-## Completed checks
+### Completed checks
 
 | Check | Environment | Result |
 | --- | --- | --- |
@@ -22,7 +39,7 @@ Installer 4.0.0, checked locally on 2026-09-11. Tests used disposable Linux syst
 
 Native installation checks exercise real downloads, package dependencies, accounts, systemd units, backups and reinstalls. Readiness requires sustained service activity and successful public HTTP requests. The regression suite tests archive validation, stable release selection, architecture routing, input handling, state parsing, Compose generation, backup restoration and bounded readiness failures.
 
-## Versions exercised
+### Versions exercised
 
 Native Debian 12 installations used Lidarr 3.1.0.4875, Prowlarr 2.5.2.5491, Radarr 6.3.0.10514, Sonarr 4.0.19.2979, Whisparr v2.2.0-release.231, Whisparr v3.5.0-release.1585 and Seerr v3.4.1. Native Seerr completed its source build and reinstall using the isolated Node 22.23.2 and pnpm 10.24.0 runtime.
 

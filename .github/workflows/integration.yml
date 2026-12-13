@@ -10,7 +10,7 @@ on:
       app:
         description: Native application (Docker always tests the complete stack)
         type: choice
-        options: [all, lidarr, prowlarr, radarr, sonarr, whisparr, whisparr-v3, seerr]
+        options: [all, lidarr, prowlarr, radarr, sonarr, whisparr, whisparr-v3, seerr, qbittorrent]
         default: all
 permissions:
   contents: read
