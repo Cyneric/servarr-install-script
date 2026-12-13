@@ -13,6 +13,8 @@ Checked locally on 2026-12-13 in disposable systemd containers on Docker Desktop
 | Docker hardware transcoding passthrough | Debian 12 container on Docker Desktop, which exposes a `renderD128` node | `/dev/dri` and the node's group (GID 990) reached the container. Quick Sync transcoding itself was not tested on Intel hardware |
 | Compose override validation | Real Compose configuration resolution | Device and supplementary-group overrides rejected |
 
+The GitHub Actions integration workflow then passed on the branch for every combination of Debian 12/13, Ubuntu 22.04/24.04 and the amd64/arm64 runners: native Jellyfin and the complete Docker stack including the hardware passthrough case with a stand-in render node, 16 jobs in total.
+
 ## Installer 4.2.0 (SABnzbd)
 
 Checked locally on 2026-12-13 in disposable systemd containers on Docker Desktop's Linux engine, amd64.
