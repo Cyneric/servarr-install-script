@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 mode=${1:-docker} app=${2:-all} base=${3:-debian:12}
 [[ $mode == native || $mode == docker ]] || exit 2
-case $app in all|lidarr|prowlarr|radarr|sonarr|whisparr|whisparr-v3|seerr|qbittorrent|sabnzbd) ;; *) exit 2;; esac
+case $app in all|lidarr|prowlarr|radarr|sonarr|whisparr|whisparr-v3|seerr|qbittorrent|sabnzbd|jellyfin) ;; *) exit 2;; esac
 case $base in debian:12|debian:13|ubuntu:22.04|ubuntu:24.04) ;; *) exit 2;; esac
 cd "$(dirname "$0")/.."
 name="servarr-integration-$$-$RANDOM"
@@ -32,7 +32,7 @@ if [[ $mode == docker ]]; then
     docker exec -e SERVARR_DISPOSABLE_TEST=yes "$container" bash /work/tests/docker-failure-smoke.sh
 else
     apps=("$app")
-    [[ $app != all ]] || apps=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr qbittorrent sabnzbd)
+    [[ $app != all ]] || apps=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr qbittorrent sabnzbd jellyfin)
     for app in "${apps[@]}"; do
         docker exec -e SERVARR_DISPOSABLE_TEST=yes "$container" bash /work/tests/native-smoke.sh "$app"
     done

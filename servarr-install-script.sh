@@ -4,22 +4,24 @@
 # Deliberately self-contained: download this file, then run sudo bash ./servarr-install-script.sh.
 set -Eeuo pipefail
 
-readonly SCRIPT_VERSION=4.2.0
+readonly SCRIPT_VERSION=4.3.0
 readonly SCRIPT_DATE=2026-12-13
 readonly SCRIPT_URL=https://github.com/Cyneric/servarr-install-script
 readonly NODE_VERSION=22.23.5 PNPM_VERSION=10.24.0
 # Append new applications so existing menu numbers stay stable.
-APP_IDS=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr qbittorrent sabnzbd)
-declare -gA LABEL=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]='Whisparr v2' [whisparr-v3]='Whisparr v3' [seerr]=Seerr [qbittorrent]=qBittorrent [sabnzbd]=SABnzbd)
-declare -gA BINARY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr [seerr]=Seerr [qbittorrent]=qbittorrent-nox [sabnzbd]=SABnzbd.py)
-declare -gA DIRECTORY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr-v3 [seerr]=Seerr [qbittorrent]=qBittorrent [sabnzbd]=SABnzbd)
-declare -gA DEFAULT_PORT=([lidarr]=8686 [prowlarr]=9696 [radarr]=7878 [sonarr]=8989 [whisparr]=6969 [whisparr-v3]=6970 [seerr]=5055 [qbittorrent]=8080 [sabnzbd]=8085)
-declare -gA IMAGE=([lidarr]=lscr.io/linuxserver/lidarr:latest [prowlarr]=lscr.io/linuxserver/prowlarr:latest [radarr]=lscr.io/linuxserver/radarr:latest [sonarr]=lscr.io/linuxserver/sonarr:latest [whisparr]=ghcr.io/hotio/whisparr:v2 [whisparr-v3]=ghcr.io/hotio/whisparr:v3 [seerr]=ghcr.io/seerr-team/seerr:latest [qbittorrent]=lscr.io/linuxserver/qbittorrent:latest [sabnzbd]=lscr.io/linuxserver/sabnzbd:latest)
+APP_IDS=(lidarr prowlarr radarr sonarr whisparr whisparr-v3 seerr qbittorrent sabnzbd jellyfin)
+declare -gA LABEL=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]='Whisparr v2' [whisparr-v3]='Whisparr v3' [seerr]=Seerr [qbittorrent]=qBittorrent [sabnzbd]=SABnzbd [jellyfin]=Jellyfin)
+declare -gA BINARY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr [seerr]=Seerr [qbittorrent]=qbittorrent-nox [sabnzbd]=SABnzbd.py [jellyfin]=jellyfin)
+declare -gA DIRECTORY=([lidarr]=Lidarr [prowlarr]=Prowlarr [radarr]=Radarr [sonarr]=Sonarr [whisparr]=Whisparr [whisparr-v3]=Whisparr-v3 [seerr]=Seerr [qbittorrent]=qBittorrent [sabnzbd]=SABnzbd [jellyfin]=Jellyfin)
+declare -gA DEFAULT_PORT=([lidarr]=8686 [prowlarr]=9696 [radarr]=7878 [sonarr]=8989 [whisparr]=6969 [whisparr-v3]=6970 [seerr]=5055 [qbittorrent]=8080 [sabnzbd]=8085 [jellyfin]=8096)
+declare -gA IMAGE=([lidarr]=lscr.io/linuxserver/lidarr:latest [prowlarr]=lscr.io/linuxserver/prowlarr:latest [radarr]=lscr.io/linuxserver/radarr:latest [sonarr]=lscr.io/linuxserver/sonarr:latest [whisparr]=ghcr.io/hotio/whisparr:v2 [whisparr-v3]=ghcr.io/hotio/whisparr:v3 [seerr]=ghcr.io/seerr-team/seerr:latest [qbittorrent]=lscr.io/linuxserver/qbittorrent:latest [sabnzbd]=lscr.io/linuxserver/sabnzbd:latest [jellyfin]=docker.io/jellyfin/jellyfin:latest)
 # Download clients get a directory below <root>/downloads; torrent clients also listen on a
 # peer port (TCP and UDP), published unchanged in Docker.
 declare -gA DEFAULT_SAVE_DIR=([qbittorrent]=torrents [sabnzbd]=usenet)
 declare -gA DEFAULT_PEER_PORT=([qbittorrent]=6881)
-declare -gA ACCOUNT=() GROUP=() PORT=() PEER_PORT=() SAVE_PATH=() EXISTING=()
+# Jellyfin's health endpoint answers 200 with "Degraded" while it is still starting.
+declare -gA READY_BODY=([jellyfin]=Healthy)
+declare -gA ACCOUNT=() GROUP=() PORT=() PEER_PORT=() SAVE_PATH=() HWACCEL=() EXISTING=()
 SELECTED=()
 MODE='' ARCH='' OS_ID='' OS_VERSION='' OS_CODENAME='' MEDIA_ROOT=/data TIMEZONE=Etc/UTC
 STATE_DIR=/var/lib/servarr-installer
@@ -28,6 +30,8 @@ DOCKER_DATA=/var/lib/servarr/docker
 BACKUP_ROOT=/var/backups/servarr
 RUNTIME_ROOT=/opt/servarr-runtime
 RUNTIME_DIR=$RUNTIME_ROOT/seerr
+# Rebuildable caches stay out of the data directories, so offline backups remain small.
+CACHE_ROOT=/var/cache/servarr
 UNIT_DIR=/etc/systemd/system
 STAGING_ROOT=/opt
 NEED_DOCKER=0 NEED_COMPOSE=0 DOCKER_AVAILABLE=0
@@ -41,11 +45,14 @@ valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535)); }
 # Deliberately constrain paths used by systemd, Compose and recovery commands.
 valid_path() { [[ $1 =~ ^/[a-zA-Z0-9_./-]+$ && $1 != / && $1 != *'/../'* && $1 != */.. && $1 != *'/./'* ]]; }
 media_app() { [[ $1 != prowlarr && $1 != seerr ]]; }
-servarr_app() { [[ $1 != seerr && $1 != qbittorrent && $1 != sabnzbd ]]; }
+servarr_app() { [[ $1 != seerr && $1 != qbittorrent && $1 != sabnzbd && $1 != jellyfin ]]; }
+cache_dir() { if [[ $MODE == docker ]]; then printf '%s/%s' "$CACHE_ROOT" "$1"; else printf '/var/cache/%s' "$1"; fi; }
+# Jellyfin keeps its XML settings in <data>/config in both modes.
+jf_network() { printf '%s/config/network.xml' "$(data_dir jellyfin)"; }
 download_app() { [[ -v DEFAULT_SAVE_DIR[$1] ]]; }
 peer_app() { [[ -v DEFAULT_PEER_PORT[$1] ]]; }
 # Apps with an isolated interpreter under $RUNTIME_ROOT, staged and rolled back with the app.
-runtime_app() { [[ $1 == seerr || $1 == sabnzbd ]]; }
+runtime_app() { [[ $1 == seerr || $1 == sabnzbd || $1 == jellyfin ]]; }
 runtime_dir() { printf '%s/%s' "$RUNTIME_ROOT" "$1"; }
 data_dir() { if [[ $MODE == docker ]]; then printf '%s/%s' "$DOCKER_DATA" "$1"; else printf '/var/lib/%s' "$1"; fi; }
 bin_dir() { printf '/opt/%s' "${DIRECTORY[$1]}"; }
@@ -96,7 +103,7 @@ check_platform() {
 
 check_architecture() {
     local app=$1
-    if [[ $ARCH == armhf && ( $MODE == docker || $app == seerr || $app == sabnzbd ) ]]; then
+    if [[ $ARCH == armhf && ( $MODE == docker || $app == seerr || $app == sabnzbd || $app == jellyfin ) ]]; then
         die "$MODE ${LABEL[$app]} supports amd64/arm64 only. Native Arr and qBittorrent installations support armhf."
     fi
 }
@@ -226,6 +233,53 @@ seed_download_client() {
 
 download_config() { if [[ $1 == qbittorrent ]]; then qbt_config; else sab_config; fi; }
 
+# Prints "port base-url"; "-" marks an empty base URL. Missing elements use Jellyfin's defaults.
+jf_read() {
+    python3 - "$1" <<'PY'
+import pathlib, sys, xml.etree.ElementTree as ET
+path = pathlib.Path(sys.argv[1])
+root = ET.parse(path).getroot() if path.exists() else ET.Element('NetworkConfiguration')
+port = (root.findtext('InternalHttpPort') or '').strip() or '8096'
+base = (root.findtext('BaseUrl') or '').strip().rstrip('/')
+if base and not base.startswith('/'):
+    base = '/' + base
+print(port, base or '-')
+PY
+}
+
+# Seeds only a missing network configuration; Jellyfin fills in every other default itself.
+seed_jellyfin_network() {
+    local file dir
+    file=$(jf_network); dir=$(dirname "$file")
+    [[ ! -e $file ]] || return 0
+    install -d -m 750 -o "${ACCOUNT[jellyfin]}" -g "${GROUP[jellyfin]}" "$dir"
+    printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<NetworkConfiguration>' \
+        "  <InternalHttpPort>${PORT[jellyfin]}</InternalHttpPort>" '</NetworkConfiguration>' > "$file"
+    chown "${ACCOUNT[jellyfin]}:${GROUP[jellyfin]}" "$file"; chmod 640 "$file"
+}
+
+# The group owning the first render node; Intel Quick Sync and VA-API need access to it.
+render_gid() {
+    local node
+    for node in /dev/dri/renderD*; do
+        [[ -c $node ]] || continue
+        stat -c %g "$node"
+        return 0
+    done
+    return 1
+}
+
+# Grants the native service hardware transcoding access without touching device permissions.
+enable_native_hwaccel() {
+    local app=$1 gid group
+    gid=$(render_gid) || die "Hardware transcoding was requested, but no /dev/dri render device exists."
+    group=$(getent group "$gid" | cut -d: -f1)
+    [[ -n $group && $gid != 0 ]] || die "The render device belongs to an unnamed or root group ($gid)."
+    usermod -a -G "$group" "${ACCOUNT[$app]}"
+    # The free Intel VA-API driver is in Debian main and Ubuntu universe; other GPUs bring their own.
+    [[ $ARCH != amd64 ]] || ensure_packages intel-media-va-driver
+}
+
 # Creates missing directories top-down for the client's account and media group. Existing
 # directories are never re-owned; the client only has to be able to write to the final one.
 prepare_save_path() {
@@ -279,6 +333,11 @@ inspect_native() {
             [[ $command == *"$(runtime_dir "$app")/bin/python "* && $command == *" $bindir/${BINARY[$app]} "* ]] || die "Custom SABnzbd command in $unit; refusing replacement."
             [[ $command =~ --config-file\ ([^\ ;]+) ]] || die "Missing SABnzbd configuration path in $unit"
             [[ ${BASH_REMATCH[1]} == "$datadir/sabnzbd.ini" ]] || die "Custom SABnzbd configuration path in $unit"
+        elif [[ $app == jellyfin ]]; then
+            [[ -f $(state_file "$app") ]] || die 'Only installer-managed native Jellyfin reinstalls are supported; package installations are not adopted.'
+            [[ $command == *"path=$bindir/${BINARY[$app]} ;"* ]] || die "Custom Jellyfin binary in $unit; refusing replacement."
+            [[ $command =~ --datadir\ ([^\ ;]+) ]] || die "Missing Jellyfin data directory in $unit"
+            [[ ${BASH_REMATCH[1]%/} == "$datadir" ]] || die "Custom Jellyfin data directory in $unit"
         else
             [[ $command == *"path=$bindir/${BINARY[$app]} ;"* && $command == *"-data=$datadir"* ]] || die "Custom binary/data paths in $unit; manual migration required."
             # Check the complete -data token, not a prefix such as /var/lib/radarr-other.
@@ -304,6 +363,11 @@ inspect_native() {
             config=$(sab_config)
             [[ -f $config && ! -L $config ]] || die "Missing or symlinked SABnzbd configuration: $config"
             read -r webui _ < <(sab_read "$config")
+            PORT[$app]=$webui
+        elif [[ $app == jellyfin ]]; then
+            config=$(jf_network)
+            [[ ! -L $config ]] || die "Symlinked Jellyfin network configuration: $config"
+            read -r webui _ < <(jf_read "$config")
             PORT[$app]=$webui
         elif [[ -f $datadir/config.xml ]]; then
             if [[ $app == whisparr ]] && grep -Eqi '<Branch>eros[^<]*</Branch>|<GithubOwnerRepo>whisparr/whisparr-eros</GithubOwnerRepo>' "$datadir/config.xml"; then
@@ -384,6 +448,7 @@ read_saved_app() {
         PEER_PORT[$app]=$(jq -r '.peer_port // empty | tostring' "$saved")
         valid_port "${PEER_PORT[$app]}" || die "Invalid saved peer port for $app"
     fi
+    [[ $app != jellyfin ]] || HWACCEL[$app]=$(jq -r '.hwaccel // false' "$saved")
     EXISTING[$app]=1
 }
 
@@ -411,7 +476,7 @@ configure() {
     check_docker_environment
     for id in "${SELECTED[@]}"; do
         check_architecture "$id"
-        ACCOUNT[$id]=$id GROUP[$id]=media PORT[$id]=${DEFAULT_PORT[$id]} PEER_PORT[$id]=${DEFAULT_PEER_PORT[$id]:-} EXISTING[$id]=0
+        ACCOUNT[$id]=$id GROUP[$id]=media PORT[$id]=${DEFAULT_PORT[$id]} PEER_PORT[$id]=${DEFAULT_PEER_PORT[$id]:-} HWACCEL[$id]=false EXISTING[$id]=0
         [[ $id != seerr ]] || GROUP[$id]=seerr
         read_saved_app "$id"
         inspect_native "$id"
@@ -437,6 +502,10 @@ configure() {
                 prompt path "${LABEL[$id]} download directory" "/data/downloads/${DEFAULT_SAVE_DIR[$id]}"
                 dedicated_path "$path" || die 'Select a dedicated download directory without spaces or traversal.'
                 SAVE_PATH[$id]=$path
+            fi
+            if [[ $id == jellyfin ]] && render_gid >/dev/null; then
+                prompt answer 'Jellyfin hardware transcoding through /dev/dri (Intel Quick Sync, VA-API)? yes/no' no
+                case ${answer,,} in yes|y) HWACCEL[$id]=true;; no|n) ;; *) die 'Answer yes or no.';; esac
             fi
         fi
     done
@@ -466,6 +535,8 @@ configure() {
         log "  ${LABEL[$id]}: ${ACCOUNT[$id]}:${GROUP[$id]}, host port ${PORT[$id]}, data $(data_dir "$id")"
         ! peer_app "$id" || log "    Peer port ${PEER_PORT[$id]} (TCP and UDP)"
         [[ -z ${SAVE_PATH[$id]:-} ]] || log "    Downloads: ${SAVE_PATH[$id]}"
+        [[ ${HWACCEL[$id]:-false} != true ]] || log '    Hardware transcoding: /dev/dri (render group access)'
+        [[ $id != jellyfin ]] || log "    Cache: $(cache_dir "$id") (not backed up)"
         [[ $MODE != docker ]] || log "    Image channel: ${IMAGE[$id]}"
     done
     if [[ $MODE == docker ]]; then
@@ -603,6 +674,48 @@ prepare_qbittorrent() {
     chown -R "${ACCOUNT[qbittorrent]}:${GROUP[qbittorrent]}" "$stage/application"
 }
 
+# Jellyfin's self-contained server tarball (HTTPS only; repo.jellyfin.org publishes no checksum)
+# plus the portable jellyfin-ffmpeg build as its runtime, checked against GitHub's asset digest.
+prepare_jellyfin() {
+    local stage=$1 arch ffarch tag asset digest ffversion
+    case $ARCH in amd64) arch=amd64 ffarch=linux64;; arm64) arch=arm64 ffarch=linuxarm64;; *) die 'Native Jellyfin requires amd64/arm64';; esac
+    ensure_packages xz-utils libfontconfig1
+    resolve_github_release jellyfin/jellyfin '' "$stage/release.json"
+    tag=$(jq -er .tag_name "$stage/release.json")
+    [[ $tag =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die 'Unsupported Jellyfin release tag.'
+    VERSION=${tag#v}
+    SOURCE="https://repo.jellyfin.org/files/server/linux/stable/$tag/$arch/jellyfin_${VERSION}-$arch.tar.xz"
+    fetch "$SOURCE" "$stage/server.tar.xz"
+    PAYLOAD_SHA=$(sha256sum "$stage/server.tar.xz" | cut -d' ' -f1)
+    mkdir "$stage/extracted" "$stage/runtime"
+    extract_archive "$stage/server.tar.xz" "$stage/extracted" jellyfin >/dev/null
+    mv "$stage/extracted/jellyfin" "$stage/application"
+    [[ -x $stage/application/${BINARY[jellyfin]} && -f $stage/application/jellyfin-web/index.html ]] || die 'Jellyfin archive has no server binary or web client.'
+    resolve_github_release jellyfin/jellyfin-ffmpeg '' "$stage/ffmpeg-release.json"
+    ffversion=$(jq -er .tag_name "$stage/ffmpeg-release.json"); ffversion=${ffversion#v}
+    [[ $ffversion =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?-[0-9]+$ ]] || die 'Unsupported jellyfin-ffmpeg release tag.'
+    asset=$(jq -ec --arg name "jellyfin-ffmpeg_${ffversion}_portable_${ffarch}-gpl.tar.xz" '[.assets[] | select(.name == $name)] | if length == 1 then .[0] else error("Missing jellyfin-ffmpeg asset") end' "$stage/ffmpeg-release.json")
+    digest=$(jq -r '.digest // empty' <<< "$asset")
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || die 'The jellyfin-ffmpeg asset has no published SHA-256 digest.'
+    fetch "$(jq -er .browser_download_url <<< "$asset")" "$stage/ffmpeg.tar.xz"
+    [[ sha256:$(sha256sum "$stage/ffmpeg.tar.xz" | cut -d' ' -f1) == "$digest" ]] || die 'The jellyfin-ffmpeg download does not match its published SHA-256 digest.'
+    # The portable archive holds exactly two top-level executables, so validate it explicitly.
+    python3 - "$stage/ffmpeg.tar.xz" "$stage/runtime" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1]) as tf:
+    members = tf.getmembers()
+    if sorted(m.name for m in members) != ['ffmpeg', 'ffprobe'] or not all(m.isfile() for m in members):
+        raise SystemExit('Unexpected jellyfin-ffmpeg archive layout')
+    kwargs = {'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}
+    tf.extractall(sys.argv[2], members=members, **kwargs)
+PY
+    chmod 755 "$stage/runtime/ffmpeg" "$stage/runtime/ffprobe"
+    "$stage/runtime/ffmpeg" -hide_banner -version >/dev/null || die 'jellyfin-ffmpeg does not run on this system.'
+    VERSION="$VERSION + ffmpeg $ffversion"
+    chown -R root:root "$stage/application" "$stage/runtime"
+    chmod 755 "$stage/application" "$stage/runtime"
+}
+
 # The source release runs from an isolated virtual environment; system Python packages are
 # never touched. Wheels are preferred; pure-Python sdists are built by the unprivileged account.
 prepare_sabnzbd() {
@@ -717,12 +830,14 @@ EOF
 }
 
 write_state() {
-    local app=$1 source=$2 version=$3 digest=${4:-} out=${5:-$(state_file "$1")}
+    local app=$1 source=$2 version=$3 digest=${4:-} out=${5:-$(state_file "$1")} hw=null
+    [[ $app != jellyfin ]] || hw=${HWACCEL[$app]:-false}
+    [[ $hw == null || $hw == true || $hw == false ]] || die "Invalid hardware transcoding setting for $app"
     jq -n --arg id "$app" --arg mode "$MODE" --arg user "${ACCOUNT[$app]}" --arg group "${GROUP[$app]}" \
         --argjson port "${PORT[$app]}" --argjson peer "${PEER_PORT[$app]:-null}" --arg source "$source" --arg version "$version" --arg digest "$digest" \
-        --arg data "$(data_dir "$app")" --arg installer "$SCRIPT_VERSION" \
+        --arg data "$(data_dir "$app")" --arg installer "$SCRIPT_VERSION" --argjson hw "$hw" \
         '{id:$id,mode:$mode,user:$user,group:$group,port:$port,source:$source,version:$version,digest:$digest,data:$data,installer:$installer}
-         + (if $peer == null then {} else {peer_port:$peer} end)' > "$out.tmp"
+         + (if $peer == null then {} else {peer_port:$peer} end) + (if $hw == null then {} else {hwaccel:$hw} end)' > "$out.tmp"
     chmod 600 "$out.tmp"
     mv "$out.tmp" "$out"
 }
@@ -764,6 +879,23 @@ User=${ACCOUNT[$app]}
 Group=${GROUP[$app]}
 UMask=0002
 ExecStart=$bindir/${BINARY[$app]} --profile=/var/lib/$app
+Restart=on-failure
+TimeoutStopSec=60
+[Install]
+WantedBy=multi-user.target
+EOF
+    elif [[ $app == jellyfin ]]; then
+        cat > "$file" <<EOF
+[Unit]
+Description=Jellyfin
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=${ACCOUNT[$app]}
+Group=${GROUP[$app]}
+UMask=0027
+ExecStart=$bindir/${BINARY[$app]} --datadir /var/lib/$app --cachedir $(cache_dir "$app") --webdir $bindir/jellyfin-web --ffmpeg $(runtime_dir "$app")/ffmpeg
 Restart=on-failure
 TimeoutStopSec=60
 [Install]
@@ -816,6 +948,8 @@ initialize_native_config() {
         fi
     elif download_app "$app"; then
         [[ -e $(download_config "$app") ]] || seed_download_client "$app"
+    elif [[ $app == jellyfin ]]; then
+        seed_jellyfin_network
     elif [[ ! -e $data/config.xml ]]; then
         printf '<Config><Port>%s</Port></Config>\n' "${PORT[$app]}" > "$data/config.xml"
         chown "${ACCOUNT[$app]}:${GROUP[$app]}" "$data/config.xml"; chmod 640 "$data/config.xml"
@@ -823,13 +957,13 @@ initialize_native_config() {
 }
 
 native_ready() {
-    local app=$1 deadline=$((SECONDS+60)) consecutive=0 url insecure=()
+    local app=$1 deadline=$((SECONDS+60)) consecutive=0 url insecure=() body
     url=$(native_probe_url "$app")
     # A local probe of a self-signed WebUI certificate proves liveness, not identity.
     [[ $url != https:* ]] || insecure=(--insecure)
     while ((SECONDS < deadline)); do
         if systemctl is-active --quiet "$app.service"; then
-            if curl -fs "${insecure[@]}" --connect-timeout 1 --max-time 2 "$url" >/dev/null; then
+            if body=$(curl -fs "${insecure[@]}" --connect-timeout 1 --max-time 2 "$url") && [[ -z ${READY_BODY[$app]:-} || $body == "${READY_BODY[$app]}" ]]; then
                 ((consecutive+=1)); ((consecutive < 3)) || return 0
             else consecutive=0; fi
         else consecutive=0; fi
@@ -851,6 +985,13 @@ native_probe_url() {
         case $address in '*'|0.0.0.0) address=127.0.0.1;; '::') address='::1';; esac
         [[ $address != *:* ]] || address="[$address]"
         printf '%s://%s:%s/' "$scheme" "$address" "${PORT[$app]}"
+        return
+    fi
+    if [[ $app == jellyfin ]]; then
+        local base
+        read -r _ base < <(jf_read "$(jf_network)")
+        [[ $base != - ]] || base=''
+        printf 'http://127.0.0.1:%s%s/health' "${PORT[$app]}" "$base"
         return
     fi
     if [[ $app == sabnzbd ]]; then
@@ -916,15 +1057,17 @@ install_native() (
     trap 'exit 130' INT; trap 'exit 143' TERM
     ensure_packages curl ca-certificates jq python3 tar gzip
     # Download clients need none of the .NET/Node runtime libraries.
-    if servarr_app "$app" || [[ $app == seerr ]]; then ensure_packages sqlite3 libsqlite3-0 libicu-dev; fi
+    if servarr_app "$app" || [[ $app == seerr || $app == jellyfin ]]; then ensure_packages sqlite3 libsqlite3-0 libicu-dev; fi
     [[ $app != lidarr ]] || ensure_packages libchromaprint-tools mediainfo
     ensure_account "${ACCOUNT[$app]}" "${GROUP[$app]}"
+    [[ ${HWACCEL[$app]:-false} != true ]] || enable_native_hwaccel "$app"
     install -d -m 755 "$STAGING_ROOT"
     stage=$(mktemp -d "$STAGING_ROOT/.servarr-$app.XXXXXXXX")
     case $app in
         seerr) prepare_seerr "$stage";;
         qbittorrent) prepare_qbittorrent "$stage";;
         sabnzbd) prepare_sabnzbd "$stage";;
+        jellyfin) prepare_jellyfin "$stage";;
         *) prepare_binary "$app" "$stage";;
     esac
     if [[ ${EXISTING[$app]} == 1 ]]; then
@@ -957,6 +1100,10 @@ install_native() (
         install -d -m 750 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$data"
     fi
     if [[ $app == seerr && ! -e /etc/seerr/seerr.conf ]]; then fresh_env=1; fi
+    if [[ $app == jellyfin ]]; then
+        assert_real_path "$(cache_dir "$app")"
+        [[ -d $(cache_dir "$app") ]] || install -d -m 750 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$(cache_dir "$app")"
+    fi
     initialize_native_config "$app" "$data"
     if [[ ! -f $unit ]]; then write_native_unit "$app" "$stage/unit.service"; else cp -a "$unit" "$stage/unit.service"; fi
     # The old tree is retained in staging until commit; failures before launch restore the backup.
@@ -1009,17 +1156,22 @@ compose() {
 render_compose() {
     local records=$1 output=$2
     # JSON is YAML 1.2: generating with jq avoids shell/YAML interpolation bugs.
-    jq -s --arg media "$MEDIA_ROOT" --arg tz "$TIMEZONE" '
+    jq -s --arg media "$MEDIA_ROOT" --arg tz "$TIMEZONE" --arg cache "$CACHE_ROOT" '
       {name:"servarr",services:(map(. as $app | {
         key:.id, value:({image:.digest,restart:"unless-stopped",
-          ports:([{target:({lidarr:8686,prowlarr:9696,radarr:7878,sonarr:8989,whisparr:6969,"whisparr-v3":6969,seerr:5055,qbittorrent:8080,sabnzbd:8080}[.id]),published:(.port|tostring),host_ip:"0.0.0.0",protocol:"tcp"}] +
+          ports:([{target:({lidarr:8686,prowlarr:9696,radarr:7878,sonarr:8989,whisparr:6969,"whisparr-v3":6969,seerr:5055,qbittorrent:8080,sabnzbd:8080,jellyfin:8096}[.id]),published:(.port|tostring),host_ip:"0.0.0.0",protocol:"tcp"}] +
             (if .peer_port then [.peer_port as $p | "tcp", "udp" | {target:$p,published:($p|tostring),host_ip:"0.0.0.0",protocol:.}] else [] end)),
           volumes:([{type:"bind",source:.data,target:(if .id == "seerr" then "/app/config" else "/config" end),bind:{create_host_path:false}}] +
-            (if .id == "prowlarr" or .id == "seerr" then [] else [{type:"bind",source:$media,target:$media,bind:{create_host_path:false}}] end)),
+            (if .id == "jellyfin" then [{type:"bind",source:($cache + "/jellyfin"),target:"/cache",bind:{create_host_path:false}}] else [] end) +
+            # Jellyfin only plays the library; it gets the shared root read-only.
+            (if .id == "prowlarr" or .id == "seerr" then [] else [{type:"bind",source:$media,target:$media,bind:{create_host_path:false}}
+              + (if .id == "jellyfin" then {read_only:true} else {} end)] end)),
           environment:{TZ:$tz}}
           + (if .id == "seerr" then {user:(.uid+":"+.gid),init:true,environment:{TZ:$tz,PORT:"5055",LOG_LEVEL:"info"},
               cap_drop:["ALL"],security_opt:["no-new-privileges:true"],
               healthcheck:{test:["CMD-SHELL","wget -q --spider http://localhost:5055/api/v1/settings/public || exit 1"],start_period:"20s",interval:"15s",timeout:"3s",retries:3}}
+            elif .id == "jellyfin" then {user:(.uid+":"+.gid),environment:{TZ:$tz}}
+              + (if .hwaccel then {devices:[{source:"/dev/dri",target:"/dev/dri",permissions:"rwm"}],group_add:[.render_gid]} else {} end)
             else {environment:({TZ:$tz,PUID:.uid,PGID:.gid,UMASK:"002"}
               + (if .peer_port then {WEBUI_PORT:"8080",TORRENTING_PORT:(.peer_port|tostring)} else {} end))} end))
       })|from_entries)}' "$records"/*.json > "$output"
@@ -1041,7 +1193,8 @@ validate_compose() {
           ($e.value.networks|keys) == ["default"] and
           ($e.value.network_mode // "") == "" and ($e.value.privileged // false) == false and
           ($e.value.command // null) == null and ($e.value.entrypoint // null) == null and
-          ($e.value.volumes_from // []) == [] and ($e.value.devices // []) == [] and
+          ($e.value.volumes_from // []) == [] and ($e.value.devices // []) == ($b.devices // []) and
+          ($e.value.group_add // []) == ($b.group_add // []) and
           ($e.value.cap_add // []) == [] and ($e.value.pid // "") == "" and ($e.value.ipc // "") == "" and
           ($e.value.cap_drop // []) == ($b.cap_drop // []) and ($e.value.security_opt // []) == ($b.security_opt // []))] | all)' "$effective" >/dev/null \
         || die 'Compose overrides change protected images, storage, ports, identity or networking. Keep those in installer settings.'
@@ -1051,7 +1204,7 @@ validate_compose() {
 }
 
 docker_ready() {
-    local app=$1 deadline=$((SECONDS+120)) id status path=/ping port host base
+    local app=$1 deadline=$((SECONDS+120)) id status path=/ping port host base body
     [[ $app != seerr ]] || path=/api/v1/settings/public
     [[ $app != qbittorrent ]] || path=/
     if [[ $app == sabnzbd ]]; then
@@ -1061,12 +1214,18 @@ docker_ready() {
             [[ $base == - ]] || path=$base$path
         fi
     fi
+    if [[ $app == jellyfin ]]; then
+        read -r _ base < <(jf_read "$(jf_network)")
+        path=/health
+        [[ $base == - ]] || path=$base$path
+    fi
     port=${PORT[$app]}; host=127.0.0.1
     while ((SECONDS < deadline)); do
         id=$(container_for "$app")
         if [[ -n $id ]]; then
             status=$(docker inspect -f '{{.State.Status}}' "$id")
-            if [[ $status == running ]] && curl -fs --connect-timeout 1 --max-time 2 "http://$host:$port$path" >/dev/null; then return 0; fi
+            if [[ $status == running ]] && body=$(curl -fs --connect-timeout 1 --max-time 2 "http://$host:$port$path") \
+                && [[ -z ${READY_BODY[$app]:-} || $body == "${READY_BODY[$app]}" ]]; then return 0; fi
         fi
         sleep 2
     done
@@ -1074,7 +1233,7 @@ docker_ready() {
 }
 
 install_stack() (
-    local stage='' backup='' app saved id digest uid gid platform started=0 complete=0 published=0 i
+    local stage='' backup='' app saved id digest uid gid render platform started=0 complete=0 published=0 i
     local -a stopped_apps=() created_data=() seeded_files=()
     # shellcheck disable=SC2329
     docker_cleanup() {
@@ -1130,7 +1289,13 @@ install_stack() (
         digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE[$app]}")
         [[ $digest =~ ^[a-zA-Z0-9./_-]+@sha256:[a-f0-9]{64}$ ]] || die "Invalid image digest for $app"
         write_state "$app" "${IMAGE[$app]}" "$digest" "$digest" "$stage/records/$app.json"
-        jq --arg uid "$uid" --arg gid "$gid" '. + {uid:$uid,gid:$gid}' "$stage/records/$app.json" > "$stage/record.tmp"
+        render=''
+        if [[ ${HWACCEL[$app]:-false} == true ]]; then
+            render=$(render_gid) || die "Hardware transcoding is enabled for ${LABEL[$app]}, but no /dev/dri render device exists."
+            [[ $render != 0 ]] || die 'The render device belongs to the root group; refusing to grant it.'
+        fi
+        jq --arg uid "$uid" --arg gid "$gid" --arg render "$render" '. + {uid:$uid,gid:$gid} + (if $render == "" then {} else {render_gid:$render} end)' \
+            "$stage/records/$app.json" > "$stage/record.tmp"
         mv "$stage/record.tmp" "$stage/records/$app.json"
     done
     # No dependency scripts or containers have run yet; all images are now locally available.
@@ -1164,7 +1329,16 @@ install_stack() (
         if media_app "$app"; then
             if [[ ! -d $MEDIA_ROOT ]]; then install -d -m 2775 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$MEDIA_ROOT"; fi
             runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -r "$MEDIA_ROOT"
-            runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -w "$MEDIA_ROOT"
+            # Jellyfin mounts the root read-only and only needs to read it.
+            [[ $app == jellyfin ]] || runuser -u "${ACCOUNT[$app]}" -g "${GROUP[$app]}" -- test -w "$MEDIA_ROOT"
+        fi
+        if [[ $app == jellyfin ]]; then
+            assert_real_path "$(cache_dir "$app")"
+            install -d -m 755 "$CACHE_ROOT"
+            if [[ ! -d $(cache_dir "$app") ]]; then
+                created_data+=("$(cache_dir "$app")")
+                install -d -m 750 -o "${ACCOUNT[$app]}" -g "${GROUP[$app]}" "$(cache_dir "$app")"
+            fi
         fi
         if download_app "$app" && [[ ! -e $(download_config "$app") ]]; then
             # A seeded configuration replaces the image default, which saves outside the shared root.
@@ -1190,7 +1364,8 @@ Media/download root is $MEDIA_ROOT both outside and inside containers.
 External download clients must report paths under that same root.
 Inside the stack use service names and container ports, not localhost or host ports:
 radarr:7878, sonarr:8989, lidarr:8686, prowlarr:9696, whisparr:6969, whisparr-v3:6969,
-qbittorrent:8080, sabnzbd:8080. The qBittorrent peer port is published unchanged for TCP and UDP.
+qbittorrent:8080, sabnzbd:8080, jellyfin:8096. The qBittorrent peer port is published unchanged for TCP and UDP.
+Jellyfin reads the media root read-only; its cache lives in $CACHE_ROOT/jellyfin and is not backed up.
 Complete app integration/authentication in each application's web interface.
 EOF
     started=1
@@ -1282,6 +1457,11 @@ main() {
         log ''
         log 'SABnzbd: open it once to run the setup wizard and add your Usenet server.'
         log '  Its API key (Config > General) is what the media managers need to connect.'
+    fi
+    if [[ " ${SELECTED[*]} " == *' jellyfin '* ]]; then
+        log ''
+        log 'Jellyfin: open it once to create the administrator and add your libraries.'
+        [[ ${HWACCEL[jellyfin]:-false} != true ]] || log '  Then choose Intel QuickSync or VA-API under Dashboard > Playback > Transcoding.'
     fi
 }
 

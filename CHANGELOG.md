@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.3.0 - 2026-12-13
+
+- Add Jellyfin as an optional application ([#8](https://github.com/Cyneric/servarr-install-script/issues/8)). Native mode installs the stable server tarball with the portable jellyfin-ffmpeg build (digest-checked) as its runtime; Docker mode uses the official `jellyfin/jellyfin` image with the configured user and group.
+- Mount the shared root read-only for Jellyfin and keep its cache outside the backed-up data directory.
+- Offer hardware transcoding through `/dev/dri` when a render device exists: render group access natively (plus the free Intel VA-API driver on amd64), device and group passthrough in Docker.
+- Wait for Jellyfin's health endpoint to report `Healthy`; it answers 200 with `Degraded` while starting.
+- Reject Compose overrides that add devices or supplementary groups.
+
 ## 4.2.0 - 2026-12-13
 
 - Add SABnzbd as an optional application ([#7](https://github.com/Cyneric/servarr-install-script/issues/7)). Native mode builds the stable source release, checked against its published SHA-256 digest, into an isolated Python environment under `/opt/servarr-runtime/sabnzbd`; Docker mode uses `lscr.io/linuxserver/sabnzbd`.
