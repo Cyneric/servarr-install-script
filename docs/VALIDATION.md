@@ -13,7 +13,7 @@ Checked locally on 2026-12-13 in disposable systemd containers on Docker Desktop
 | Docker complete stack, selective update and fault injection | Debian 12; all eight applications | Passed |
 | Docker shared storage | Debian 12 stack | A file written by qBittorrent's identity with its umask was hardlinked by Radarr |
 
-The remaining distributions and arm64 have not been run for 4.1.0 yet.
+The manually dispatched GitHub Actions integration workflow then passed on the branch for every combination of Debian 12/13, Ubuntu 22.04/24.04 and the amd64/arm64 runners: native qBittorrent install and reinstall (8 jobs) and the complete Docker stack with fault injection (8 jobs).
 
 ## Installer 4.0.0
 
