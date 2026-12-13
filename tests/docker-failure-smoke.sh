@@ -59,8 +59,12 @@ case $fault in
         # Verify shared group permissions and actual hardlinks under the single data mount.
         uid=$(jq -r .uid "$(state_file radarr)"); gid=$(jq -r .gid "$(state_file radarr)")
         docker exec --user "$uid:$gid" "$radarr" sh -ec 'mkdir -p /data/installer-test/downloads /data/installer-test/media; echo sample > /data/installer-test/downloads/file; ln /data/installer-test/downloads/file /data/installer-test/media/file; test "$(stat -c %i /data/installer-test/downloads/file)" = "$(stat -c %i /data/installer-test/media/file)"'
+        # A completed download must be importable by hardlink: same group, group-writable file.
+        qbt_id=$(jq -r '.uid + ":" + .gid' "$(state_file qbittorrent)")
+        docker exec --user "$qbt_id" "$(container_for qbittorrent)" sh -ec 'umask 002; echo sample > /data/downloads/torrents/installer-test'
+        docker exec --user "$uid:$gid" "$radarr" sh -ec 'ln /data/downloads/torrents/installer-test /data/installer-test/media/from-qbittorrent'
         docker exec "$(container_for seerr)" node -e 'require("http").get("http://radarr:7878/ping", r => { if(r.statusCode !== 200) process.exit(1); r.resume(); }).on("error", () => process.exit(1));'
-        echo 'PASS: Docker pull/backup/startup faults, unrelated-service preservation, hardlinks and service DNS'
+        echo 'PASS: Docker pull/backup/startup faults, unrelated-service preservation, hardlinks from qBittorrent and service DNS'
         ;;
     *) exit 2;;
 esac

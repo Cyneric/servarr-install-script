@@ -11,6 +11,7 @@ valid_app "$app"
 check_architecture "$app"
 SELECTED=("$app")
 ACCOUNT[$app]=$app GROUP[$app]=media PORT[$app]=${DEFAULT_PORT[$app]} EXISTING[$app]=0
+PEER_PORT[$app]=${DEFAULT_PEER_PORT[$app]:-} SAVE_PATH[$app]=/data/downloads/torrents
 [[ $app != seerr ]] || GROUP[$app]=seerr
 ensure_packages jq python3 curl tar gzip iproute2 util-linux
 install -d -m 700 "$STATE_DIR/apps" "$BACKUP_ROOT"

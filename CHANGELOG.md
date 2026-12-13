@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.1.0 - 2026-12-13
+
+- Add qBittorrent as an optional application ([#6](https://github.com/Cyneric/servarr-install-script/issues/6)). Native mode installs the static [qbittorrent-nox-static](https://github.com/userdocs/qbittorrent-nox-static) build, checked against its published SHA-256 digest; Docker mode uses `lscr.io/linuxserver/qbittorrent`.
+- Ask for a peer port and publish it for TCP and UDP. Port conflict checks now cover UDP and every port an application uses.
+- Seed a fresh qBittorrent configuration with the chosen ports, the download directory under the shared root, and the accepted legal notice. Later changes in the web interface are kept.
+- Accept menu numbers beyond 7. Existing numbers are unchanged.
+- Reject system directories as media or download roots by path component, so `/library` is accepted and `/usr/share/media` is not.
+
 ## 4.0.1 - 2026-11-22
 
 - Update native Seerr's bundled Node.js to [22.23.5](https://github.com/nodejs/node/releases/tag/v22.23.5) for security fixes. Rerun the installer and select Seerr in native mode to update an existing native installation.
