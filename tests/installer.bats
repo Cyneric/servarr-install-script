@@ -17,7 +17,7 @@ teardown() {
 
 @test "sourcing the installer does not create installation state" {
     [ ! -e "$STATE_DIR/mode" ]
-    [ "${#APP_IDS[@]}" -eq 8 ]
+    [ "${#APP_IDS[@]}" -eq 9 ]
     ! valid_app readarr
 }
 
@@ -25,13 +25,13 @@ teardown() {
     parse_selection '3, sonarr 3 whisparr-v3'
     [ "${SELECTED[*]}" = 'radarr sonarr whisparr-v3' ]
     parse_selection all
-    [ "${#SELECTED[@]}" -eq 8 ]
-    parse_selection 8
-    [ "${SELECTED[*]}" = qbittorrent ]
+    [ "${#SELECTED[@]}" -eq 9 ]
+    parse_selection '8 9'
+    [ "${SELECTED[*]}" = 'qbittorrent sabnzbd' ]
 }
 
 @test "invalid and empty selection never index an empty associative key" {
-    for answer in '' '0' '9' '10' '08' 'radarr nonsense' ';touch /tmp/unwanted' '$(false)'; do
+    for answer in '' '0' '10' '99' '08' 'radarr nonsense' ';touch /tmp/unwanted' '$(false)'; do
         run parse_selection "$answer"
         [ "$status" -ne 0 ]
         [[ "$output" != *'bad array subscript'* ]]
@@ -77,7 +77,10 @@ teardown() {
 @test "architecture checks retain armhf Arr support but reject Seerr and Docker" {
     ARCH=armhf
     check_architecture radarr
+    check_architecture qbittorrent
     run check_architecture seerr
+    [ "$status" -ne 0 ]
+    run check_architecture sabnzbd
     [ "$status" -ne 0 ]
     MODE=docker
     run check_architecture radarr
@@ -282,6 +285,68 @@ make_records() {
     DIGEST=$(printf 'b%.0s' {1..64}) run prepare_qbittorrent "$WORK/bad"
     [ "$status" -ne 0 ]
     [[ "$output" == *'does not match'* ]]
+}
+
+@test "Compose runs SABnzbd on its container port with the shared root and no peer ports" {
+    make_records
+    jq '.port=8095' "$WORK/records/sabnzbd.json" > "$WORK/r.tmp"
+    mv "$WORK/r.tmp" "$WORK/records/sabnzbd.json"
+    render_compose "$WORK/records" "$WORK/compose.yaml"
+    jq -e '.services.sabnzbd.ports == [{target:8080,published:"8095",host_ip:"0.0.0.0",protocol:"tcp"}]' "$WORK/compose.yaml"
+    jq -e '.services.sabnzbd.volumes[1].target=="/data" and (.services.sabnzbd.environment|has("TORRENTING_PORT")|not)' "$WORK/compose.yaml"
+}
+
+@test "SABnzbd settings give the probe port, address, URL base and scheme" {
+    printf '%s\n' '__version__ = 19' '__encoding__ = utf-8' '[misc]' 'host = ::' 'port = 8095' 'url_base = /sabnzbd/' '[servers]' '[[news.example.org]]' 'port = 563' > "$WORK/a.ini"
+    [ "$(sab_read "$WORK/a.ini")" = '8095 :: /sabnzbd http' ]
+    printf '%s\n' '[misc]' 'port = 8085' 'url_base = ""' 'enable_https = 1' > "$WORK/b.ini"
+    [ "$(sab_read "$WORK/b.ini")" = '8085 127.0.0.1 - https' ]
+    printf '%s\n' '[misc]' 'port = 8085' 'enable_https = 1' 'https_port = 9095' > "$WORK/c.ini"
+    [ "$(sab_read "$WORK/c.ini")" = '8085 127.0.0.1 - http' ]
+    data_dir() { printf '%s' "$WORK"; }
+    PORT[sabnzbd]=8095
+    cp "$WORK/a.ini" "$WORK/sabnzbd.ini"
+    [ "$(native_probe_url sabnzbd)" = 'http://[::1]:8095/sabnzbd/api?mode=version' ]
+}
+
+@test "seeded SABnzbd config splits downloads and trusts the service name only in Docker" {
+    ACCOUNT[sabnzbd]=$(id -un) GROUP[sabnzbd]=$(id -gn) PORT[sabnzbd]=8095 SAVE_PATH[sabnzbd]="$WORK/dl/usenet"
+    runuser() { shift 5; "$@"; }
+    mkdir -p "$WORK/docker-data/sabnzbd"
+    MODE=docker DOCKER_DATA="$WORK/docker-data"
+    seed_download_client sabnzbd
+    [ "$(sab_read "$(sab_config)")" = '8080 0.0.0.0 - http' ]
+    grep -qx "complete_dir = $WORK/dl/usenet/complete" "$(sab_config)"
+    grep -qx 'host_whitelist = sabnzbd,' "$(sab_config)"
+    [ -d "$WORK/dl/usenet" ]
+    rm "$(sab_config)"
+    MODE=native
+    data_dir() { printf '%s/native' "$WORK"; }
+    mkdir -p "$WORK/native"
+    seed_download_client sabnzbd
+    [ "$(sab_read "$(sab_config)")" = '8095 0.0.0.0 - http' ]
+    ! grep -q host_whitelist "$(sab_config)"
+}
+
+@test "SABnzbd unit runs the managed venv against the managed config" {
+    ACCOUNT[sabnzbd]=sabnzbd GROUP[sabnzbd]=media
+    write_native_unit sabnzbd "$WORK/unit"
+    grep -qx 'ExecStart=/opt/servarr-runtime/sabnzbd/bin/python -OO /opt/SABnzbd/SABnzbd.py --browser 0 --config-file /var/lib/sabnzbd/sabnzbd.ini' "$WORK/unit"
+    grep -qx 'UMask=0002' "$WORK/unit"
+}
+
+@test "missing unrar stops with non-free instructions instead of changing apt sources" {
+    dpkg-query() { return 1; }
+    apt-get() { printf '%s\n' "$*" >> "$WORK/apt"; }
+    apt-cache() { printf 'unrar:\n  Installed: (none)\n  Candidate: (none)\n'; }
+    run require_unrar
+    [ "$status" -ne 0 ]
+    [[ "$output" == *non-free* ]]
+    ! grep -q install "$WORK/apt"
+    apt-cache() { printf 'unrar:\n  Installed: (none)\n  Candidate: 1:7.0.7-1\n'; }
+    ensure_packages() { printf 'ensure %s\n' "$*" >> "$WORK/apt"; }
+    require_unrar
+    grep -qx 'ensure unrar' "$WORK/apt"
 }
 
 @test "media and download directories reject system locations by path component" {

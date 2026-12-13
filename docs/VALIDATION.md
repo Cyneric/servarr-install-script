@@ -1,5 +1,18 @@
 # Validation evidence
 
+## Installer 4.2.0 (SABnzbd)
+
+Checked locally on 2026-12-13 in disposable systemd containers on Docker Desktop's Linux engine, amd64.
+
+| Check | Environment | Result |
+| --- | --- | --- |
+| ShellCheck 0.11.0 | Installer and all shell test scripts | Passed |
+| Bats regression suite | Debian 12 | 43 tests passed |
+| Native fresh installation and reinstall | Debian 12 with `non-free` enabled in the test container, Ubuntu 24.04; SABnzbd 5.1.3 | Passed; unrar, 7zz, par2 and sabctools detected; port read back from the configobj file |
+| Docker complete stack, selective update and fault injection | Debian 12; all nine applications | Passed; Radarr reached `http://sabnzbd:8080` by service name |
+
+The GitHub Actions integration workflow then passed on the branch for every combination of Debian 12/13, Ubuntu 22.04/24.04 and the amd64/arm64 runners: native SABnzbd, native Seerr (shared runtime handling) and the complete Docker stack, 24 jobs in total.
+
 ## Installer 4.1.0 (qBittorrent)
 
 Checked locally on 2026-12-13 in disposable systemd containers on Docker Desktop's Linux engine, amd64.

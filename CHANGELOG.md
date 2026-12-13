@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.2.0 - 2026-12-13
+
+- Add SABnzbd as an optional application ([#7](https://github.com/Cyneric/servarr-install-script/issues/7)). Native mode builds the stable source release, checked against its published SHA-256 digest, into an isolated Python environment under `/opt/servarr-runtime/sabnzbd`; Docker mode uses `lscr.io/linuxserver/sabnzbd`.
+- Install `par2`, `7zip` and `unrar` for native SABnzbd. On Debian without `non-free`, stop with instructions instead of changing apt sources.
+- Seed a fresh SABnzbd configuration with the port and download folders under the shared root. In Docker, accept the `sabnzbd` service name so the media managers can connect.
+- Generalize the isolated runtime handling (backup, promotion, rollback) that Seerr used, so SABnzbd's environment is staged and restored the same way.
+
 ## 4.1.0 - 2026-12-13
 
 - Add qBittorrent as an optional application ([#6](https://github.com/Cyneric/servarr-install-script/issues/6)). Native mode installs the static [qbittorrent-nox-static](https://github.com/userdocs/qbittorrent-nox-static) build, checked against its published SHA-256 digest; Docker mode uses `lscr.io/linuxserver/qbittorrent`.
