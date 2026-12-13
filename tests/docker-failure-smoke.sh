@@ -18,7 +18,7 @@ case $fault in
         STACK_DIR=$override_stage
         printf '%s\n' '{"services":{"radarr":{"logging":{"driver":"json-file","options":{"max-size":"10m"}}}}}' > "$STACK_DIR/compose.override.yaml"
         validate_compose "$STACK_DIR/compose.yaml" "$STACK_DIR/effective.json"
-        for override in '{"user":"0:0"}' '{"network_mode":"host"}' '{"volumes":["/tmp:/config"]}'; do
+        for override in '{"user":"0:0"}' '{"network_mode":"host"}' '{"volumes":["/tmp:/config"]}' '{"devices":["/dev/null:/dev/sda"]}' '{"group_add":["0"]}'; do
             printf '{"services":{"radarr":%s}}\n' "$override" > "$STACK_DIR/compose.override.yaml"
             if (validate_compose "$STACK_DIR/compose.yaml" "$STACK_DIR/effective.json"); then
                 echo "Protected override was accepted: $override" >&2; exit 1
@@ -37,6 +37,24 @@ case $fault in
     start)
         docker_ready() { die 'Injected readiness failure after launch'; }
         install_stack
+        ;;
+    hwaccel)
+        # A stand-in render node: enough for Docker to pass it through, not for real transcoding.
+        getent group render >/dev/null || groupadd --system render
+        if [[ ! -e /dev/dri/renderD128 ]]; then mkdir -p /dev/dri; mknod -m 660 /dev/dri/renderD128 c 226 128; chgrp render /dev/dri/renderD128; fi
+        SELECTED=(jellyfin)
+        read_saved_app jellyfin
+        HWACCEL[jellyfin]=true
+        install_stack
+        jellyfin=$(container_for jellyfin)
+        # Compare with the node's actual group; a host may already provide its own render node.
+        if ! docker inspect "$jellyfin" | jq -e --arg gid "$(render_gid)" \
+            '.[0].HostConfig | ([.Devices[]?.PathOnHost] | index("/dev/dri") != null) and ((.GroupAdd // []) | index($gid) != null)' >/dev/null; then
+            docker inspect "$jellyfin" | jq '.[0].HostConfig | {Devices, GroupAdd}' >&2
+            exit 1
+        fi
+        [[ $(jq -r .hwaccel "$(state_file jellyfin)") == true ]]
+        echo 'PASS: Jellyfin hardware transcoding passes /dev/dri and the render group'
         ;;
     verify)
         bash "$0" overrides
@@ -63,10 +81,17 @@ case $fault in
         qbt_id=$(jq -r '.uid + ":" + .gid' "$(state_file qbittorrent)")
         docker exec --user "$qbt_id" "$(container_for qbittorrent)" sh -ec 'umask 002; echo sample > /data/downloads/torrents/installer-test'
         docker exec --user "$uid:$gid" "$radarr" sh -ec 'ln /data/downloads/torrents/installer-test /data/installer-test/media/from-qbittorrent'
+        # Jellyfin sees the imported file but cannot change the library.
+        jf_id=$(jq -r '.uid + ":" + .gid' "$(state_file jellyfin)")
+        docker exec --user "$jf_id" "$(container_for jellyfin)" test -r /data/installer-test/media/from-qbittorrent
+        if docker exec --user "$jf_id" "$(container_for jellyfin)" touch /data/installer-test/media/jellyfin-write; then
+            echo 'Jellyfin could write to the read-only library' >&2; exit 1
+        fi
         # The media managers reach SABnzbd by service name despite its Host header check.
         docker exec "$radarr" curl -fsS 'http://sabnzbd:8080/api?mode=version' | grep -q '"version"'
         docker exec "$(container_for seerr)" node -e 'require("http").get("http://radarr:7878/ping", r => { if(r.statusCode !== 200) process.exit(1); r.resume(); }).on("error", () => process.exit(1));'
-        echo 'PASS: Docker pull/backup/startup faults, unrelated-service preservation, hardlinks from qBittorrent, SABnzbd by service name and service DNS'
+        echo 'PASS: Docker pull/backup/startup faults, unrelated-service preservation, hardlinks from qBittorrent, read-only Jellyfin library, SABnzbd by service name and service DNS'
+        bash "$0" hwaccel
         ;;
     *) exit 2;;
 esac

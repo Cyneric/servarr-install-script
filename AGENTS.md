@@ -24,5 +24,8 @@ On Windows, run the integration harness with Git Bash and `MSYS_NO_PATHCONV=1`; 
 
 - Append to `APP_IDS` so existing menu numbers stay stable, and extend the tables beside it.
 - Download clients get `DEFAULT_SAVE_DIR`; torrent clients also `DEFAULT_PEER_PORT`. Seed their configuration only when it is missing, so web UI changes survive reinstalls.
-- Apps with their own interpreter belong in `runtime_app`; their environment is staged, backed up and rolled back with the app.
+- Apps with their own interpreter or helper binaries belong in `runtime_app`; their environment is staged, backed up and rolled back with the app.
+- Rebuildable caches go to `cache_dir`, outside the backed-up data directory.
+- A health endpoint that answers 200 before the app is ready needs an entry in `READY_BODY`.
+- Docker Desktop on WSL2 exposes a real `/dev/dri/renderD128` to privileged test containers; compare with the node's group (`render_gid`), not with a group name.
 - Add the app to `tests/run-integration.sh` and the `app` options in `.github/workflows/integration.yml`.

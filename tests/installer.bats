@@ -17,7 +17,7 @@ teardown() {
 
 @test "sourcing the installer does not create installation state" {
     [ ! -e "$STATE_DIR/mode" ]
-    [ "${#APP_IDS[@]}" -eq 9 ]
+    [ "${#APP_IDS[@]}" -eq 10 ]
     ! valid_app readarr
 }
 
@@ -25,13 +25,13 @@ teardown() {
     parse_selection '3, sonarr 3 whisparr-v3'
     [ "${SELECTED[*]}" = 'radarr sonarr whisparr-v3' ]
     parse_selection all
-    [ "${#SELECTED[@]}" -eq 9 ]
-    parse_selection '8 9'
-    [ "${SELECTED[*]}" = 'qbittorrent sabnzbd' ]
+    [ "${#SELECTED[@]}" -eq 10 ]
+    parse_selection '8 9 10'
+    [ "${SELECTED[*]}" = 'qbittorrent sabnzbd jellyfin' ]
 }
 
 @test "invalid and empty selection never index an empty associative key" {
-    for answer in '' '0' '10' '99' '08' 'radarr nonsense' ';touch /tmp/unwanted' '$(false)'; do
+    for answer in '' '0' '11' '99' '08' 'radarr nonsense' ';touch /tmp/unwanted' '$(false)'; do
         run parse_selection "$answer"
         [ "$status" -ne 0 ]
         [[ "$output" != *'bad array subscript'* ]]
@@ -81,6 +81,8 @@ teardown() {
     run check_architecture seerr
     [ "$status" -ne 0 ]
     run check_architecture sabnzbd
+    [ "$status" -ne 0 ]
+    run check_architecture jellyfin
     [ "$status" -ne 0 ]
     MODE=docker
     run check_architecture radarr
@@ -347,6 +349,75 @@ make_records() {
     ensure_packages() { printf 'ensure %s\n' "$*" >> "$WORK/apt"; }
     require_unrar
     grep -qx 'ensure unrar' "$WORK/apt"
+}
+
+@test "Compose gives Jellyfin a read-only library, a separate cache and no devices by default" {
+    make_records
+    render_compose "$WORK/records" "$WORK/compose.yaml"
+    jq -e '.services.jellyfin | .user=="1001:1002" and (.environment|has("PUID")|not)
+        and .ports[0].target==8096 and (has("devices")|not) and (has("group_add")|not)' "$WORK/compose.yaml"
+    jq -e '.services.jellyfin.volumes == [
+        {type:"bind",source:"'"$WORK"'/docker-data/jellyfin",target:"/config",bind:{create_host_path:false}},
+        {type:"bind",source:"/var/cache/servarr/jellyfin",target:"/cache",bind:{create_host_path:false}},
+        {type:"bind",source:"/data",target:"/data",bind:{create_host_path:false},read_only:true}]' "$WORK/compose.yaml"
+    jq -e '.services.radarr.volumes[1] | has("read_only") | not' "$WORK/compose.yaml"
+}
+
+@test "Compose passes /dev/dri and the render group only with hardware transcoding" {
+    make_records
+    jq '.hwaccel=true | .render_gid="992"' "$WORK/records/jellyfin.json" > "$WORK/r.tmp"
+    mv "$WORK/r.tmp" "$WORK/records/jellyfin.json"
+    render_compose "$WORK/records" "$WORK/compose.yaml"
+    jq -e '.services.jellyfin | .devices==[{source:"/dev/dri",target:"/dev/dri",permissions:"rwm"}] and .group_add==["992"]' "$WORK/compose.yaml"
+    jq -e '[.services | to_entries[] | select(.key != "jellyfin") | .value | has("devices")] | any | not' "$WORK/compose.yaml"
+}
+
+@test "hardware transcoding is saved for Jellyfin only and must be a boolean" {
+    ACCOUNT[jellyfin]=jellyfin GROUP[jellyfin]=media PORT[jellyfin]=8096 HWACCEL[jellyfin]=true
+    write_state jellyfin https://example.org/j 12.4 abc
+    [ "$(jq -r .hwaccel "$(state_file jellyfin)")" = true ]
+    HWACCEL[jellyfin]=''
+    read_saved_app jellyfin
+    [ "${HWACCEL[jellyfin]}" = true ]
+    ACCOUNT[radarr]=radarr GROUP[radarr]=media PORT[radarr]=7878 HWACCEL[radarr]=true
+    write_state radarr https://example.org/r v1 abc
+    jq -e 'has("hwaccel")|not' "$(state_file radarr)"
+    HWACCEL[jellyfin]='true,"x":1'
+    run write_state jellyfin https://example.org/j 12.4 abc
+    [ "$status" -ne 0 ]
+}
+
+@test "Jellyfin network settings, seeding and health probe" {
+    data_dir() { printf '%s' "$WORK"; }
+    [ "$(jf_read "$WORK/missing.xml")" = '8096 -' ]
+    ACCOUNT[jellyfin]=$(id -un) GROUP[jellyfin]=$(id -gn) PORT[jellyfin]=8097
+    seed_jellyfin_network
+    [ "$(jf_read "$(jf_network)")" = '8097 -' ]
+    printf '%s\n' '<?xml version="1.0"?>' '<NetworkConfiguration><BaseUrl>jf/</BaseUrl><InternalHttpPort>8099</InternalHttpPort></NetworkConfiguration>' > "$(jf_network)"
+    seed_jellyfin_network
+    [ "$(jf_read "$(jf_network)")" = '8099 /jf' ]
+    PORT[jellyfin]=8099
+    [ "$(native_probe_url jellyfin)" = 'http://127.0.0.1:8099/jf/health' ]
+}
+
+@test "readiness waits for a healthy body, not just HTTP 200" {
+    native_probe_url() { echo http://example.invalid/health; }
+    systemctl() { return 0; }
+    sleep() { SECONDS=$((SECONDS+30)); }
+    curl() { echo Degraded; }
+    run native_ready jellyfin
+    [ "$status" -ne 0 ]
+    curl() { echo Healthy; }
+    sleep() { :; }
+    native_ready jellyfin
+    curl() { echo Degraded; }
+    native_ready radarr
+}
+
+@test "Jellyfin unit points at the managed data, cache, web client and ffmpeg" {
+    ACCOUNT[jellyfin]=jellyfin GROUP[jellyfin]=media
+    write_native_unit jellyfin "$WORK/unit"
+    grep -qx 'ExecStart=/opt/Jellyfin/jellyfin --datadir /var/lib/jellyfin --cachedir /var/cache/jellyfin --webdir /opt/Jellyfin/jellyfin-web --ffmpeg /opt/servarr-runtime/jellyfin/ffmpeg' "$WORK/unit"
 }
 
 @test "media and download directories reject system locations by path component" {
